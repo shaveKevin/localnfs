@@ -1,0 +1,17 @@
+[package]
+name = "localnfs-vfs"
+version.workspace = true
+edition.workspace = true
+description = "Filesystem abstraction and NFS export layer with Darwin AppleDouble compatibility for LocalNFS"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["filesystem", "vfs", "nfs", "macos", "xattr"]
+categories = ["filesystem"]
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+unicode-normalization = "0.1"
+tokio.workspace = true

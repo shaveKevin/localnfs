@@ -1,0 +1,19 @@
+[package]
+name = "localnfs-ntfs"
+version.workspace = true
+edition.workspace = true
+description = "NTFS backend for LocalNFS built on libntfs-3g, with crash-recoverable namespace changes"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["ntfs", "filesystem", "macos", "ntfs-3g"]
+categories = ["filesystem"]
+license = "GPL-2.0-or-later"
+
+[dependencies]
+localnfs-vfs = { path = "../localnfs-vfs" }
+tokio.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
+libc = "0.2"
+unicode-normalization = "0.1"

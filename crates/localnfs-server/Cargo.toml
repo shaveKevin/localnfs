@@ -1,0 +1,20 @@
+[package]
+name = "localnfs-server"
+version.workspace = true
+edition.workspace = true
+description = "NFSv4.0 server that serves a LocalNFS filesystem to the macOS kernel NFS client"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["nfs", "nfsv4", "server", "filesystem", "macos"]
+categories = ["filesystem", "network-programming"]
+license.workspace = true
+
+[dependencies]
+localnfs-vfs = { path = "../localnfs-vfs" }
+tokio.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+getrandom = "0.3"
+libc = "0.2"
