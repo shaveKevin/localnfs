@@ -15,7 +15,7 @@
 
 ## 准备
 
-常规测试沿用项目的 Rust 工具链和 Cargo.lock。提前在有网络的环境用 `cargo fetch --locked --target aarch64-apple-darwin` 准备依赖缓存。镜像测试需要 Apple Silicon macOS、Xcode 命令行工具和仓库自带的 libntfs-3g、mkntfs、ntfscp、ntfscat、ntfsfix。缺少原生工具时运行项目的 [离线构建脚本](../scripts/build-ntfs.sh)。
+常规测试沿用项目的 Rust 工具链和 Cargo.lock。提前在有网络的环境用 `cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin` 准备依赖缓存。镜像测试需要 Intel 或 Apple Silicon Mac、Xcode 命令行工具和仓库自带的 libntfs-3g、mkntfs、ntfscp、ntfscat、ntfsfix。缺少原生工具时运行项目的 [离线构建脚本](../scripts/build-ntfs.sh)。
 
 两个可选模式需要单独的 nightly。首次安装及准备 Miri 标准库可能需要联网，不改变默认工具链。
 

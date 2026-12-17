@@ -1,6 +1,6 @@
 # NTFS-3G 离线诊断构建
 
-[诊断脚本](../scripts/safety/vendor-sanitizers.py) 同时检查上游动态库和项目的 C 桥。请以普通用户在 Apple Silicon macOS 上运行。需要 Xcode 或 Command Line Tools、Python 3.9 或更新版本、本机 Rust 工具链、Cargo.lock 对应的离线依赖缓存，以及仓库现有的 NTFS 镜像工具和版本化动态库。依赖准备见[安全回归说明](SAFETY-TESTS.md)。
+[诊断脚本](../scripts/safety/vendor-sanitizers.py) 同时检查上游动态库和项目的 C 桥。请以普通用户在 Intel 或 Apple Silicon Mac 上运行。需要 Xcode 或 Command Line Tools、Python 3.9 或更新版本、本机 Rust 工具链、Cargo.lock 对应的离线依赖缓存，以及仓库现有的 NTFS 镜像工具和版本化动态库。依赖准备见[安全回归说明](SAFETY-TESTS.md)。
 
 ```sh
 ./scripts/safety/vendor-sanitizers.py

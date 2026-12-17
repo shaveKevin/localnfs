@@ -5,7 +5,7 @@
 [![CI](https://github.com/shaveKevin/localnfs/actions/workflows/ci.yml/badge.svg)](https://github.com/shaveKevin/localnfs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/shaveKevin/localnfs)](https://github.com/shaveKevin/localnfs/releases)
 [![License](https://img.shields.io/badge/license-GPL--2.0--or--later%20%7C%20MIT%2FApache--2.0-blue)](#license)
-![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Apple%20Silicon-lightgrey)
+![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Intel%20%2B%20Apple%20Silicon-lightgrey)
 
 [中文说明](README.zh-CN.md)
 
@@ -41,9 +41,9 @@ The NFS server and the filesystem abstraction are independent, permissively lice
 
 ## Status
 
-LocalNFS 1.0.0 is the first public release. It has been tested on macOS 27.2 on Apple Silicon with private disk images, a virtual block device and an external USB hard disk. See [docs/VALIDATION.md](docs/VALIDATION.md) and [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+LocalNFS 1.0.0 ships as a **Universal 2** download for Intel and Apple Silicon Macs. The executable and its NTFS library each contain both architectures. Private image mounts were tested on macOS 27.2.1 with arm64 running natively and x86_64 running under Rosetta. See the [validation record](docs/VALIDATION.md) and [USB benchmarks](docs/PERFORMANCE.md).
 
-It has **not** yet been validated against real power loss, a Windows `chkdsk` round trip, other macOS versions or Intel Macs. Keep a backup of any volume you mount read/write, and start with `--read-only`.
+Real power loss, a Windows `chkdsk` round trip and mounting a physical drive on Intel hardware remain untested. Keep a backup of any volume you mount read/write, and start with `--read-only`.
 
 ## Performance
 
@@ -74,23 +74,23 @@ NTFS image on the internal SSD:
 
 ## Install
 
-Requirements: Apple Silicon Mac, macOS 13 or later.
+Requires macOS 13 or later on Intel (x86_64) or Apple Silicon (arm64).
 
 ### Prebuilt binary
 
-Download `localnfs-1.0.0-macos-arm64.tar.gz` from [Releases](https://github.com/shaveKevin/localnfs/releases), verify it against `SHA256SUMS`, and unpack it. Keep the `lib/` directory next to the `localnfs` executable.
+Download `localnfs-1.0.0-macos-universal2.tar.gz` from [Releases](https://github.com/shaveKevin/localnfs/releases), verify it against `SHA256SUMS`, and unpack it. Keep the `lib/` directory next to the `localnfs` executable.
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar -xzf localnfs-1.0.0-macos-arm64.tar.gz
-cd localnfs-1.0.0-macos-arm64
+tar -xzf localnfs-1.0.0-macos-universal2.tar.gz
+cd localnfs-1.0.0-macos-universal2
 xattr -dr com.apple.quarantine .   # the binary is ad-hoc signed, not notarized
 ./localnfs --version
 ```
 
 ### From source
 
-Requires Xcode Command Line Tools, Rust (stable) and a native arm64 shell. The first step builds libntfs-3g from the source archive in `vendor/` and checks it on a temporary image.
+For a native build, install Xcode Command Line Tools and stable Rust. The first step builds libntfs-3g from the source archive in `vendor/` and checks it on a temporary image.
 
 ```sh
 git clone https://github.com/shaveKevin/localnfs.git
@@ -101,6 +101,14 @@ target/release/localnfs --help
 ```
 
 The executable loads `target/release/lib/libntfs-3g.91.dylib` through its `@executable_path/lib` rpath.
+
+To build a single package for both architectures, run these commands from the source directory. The script also builds the NTFS library and tools.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/build-universal.sh
+target/universal2/release/localnfs --version
+```
 
 ## Quick start
 
@@ -227,7 +235,7 @@ A new backend implements `Vfs` and needs only `localnfs-vfs` and `localnfs-serve
 
 ## Limitations
 
-- Apple Silicon and macOS 13 or later only.
+- Requires a 64-bit Intel or Apple Silicon Mac running macOS 13 or later.
 - macOS sees the volume as an NFS mount: Spotlight does not index it, Time Machine does not back it up, and a few applications refuse network volumes.
 - One process serves one volume. Only external partitions and partition images are accepted, never internal volumes or whole disks.
 - Not supported: reparse points other than strictly validated relative Windows symlinks (exported read-only), EFS decryption, full Windows ACL mapping, NFS delegations, and binary compatibility with libfuse.

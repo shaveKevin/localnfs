@@ -1,6 +1,6 @@
-# 在 Apple Silicon 上重建 NTFS-3G 2026.9.28
+# 在 Intel 和 Apple Silicon Mac 上重建 NTFS-3G 2026.9.28
 
-在原生 arm64 终端中，从仓库根目录运行下列命令。需要 Xcode 或 Command Line Tools，以及 macOS 13 或更新的 SDK。构建全程离线，无需 Homebrew、FUSE、管理员权限或系统安装。
+在本机终端中，从仓库根目录运行下列命令。需要 Xcode 或 Command Line Tools，以及 macOS 13 或更新的 SDK。构建全程离线，无需 Homebrew、FUSE、管理员权限或系统安装。
 
 ```sh
 ./scripts/build-ntfs.sh
@@ -10,7 +10,7 @@
 
 | 相对路径 | 内容 |
 | --- | --- |
-| `lib/libntfs-3g.91.dylib` | arm64 动态库，安装名为 `@rpath/libntfs-3g.91.dylib` |
+| `lib/libntfs-3g.91.dylib` | Universal 2 动态库，安装名为 `@rpath/libntfs-3g.91.dylib` |
 | `lib/libntfs-3g.dylib` | 指向版本化动态库的相对符号链接，供 `-lntfs-3g` 使用 |
 | `include/ntfs-3g/*.h` | 与源码一致的 39 个公共头文件 |
 | `bin/` | `mkntfs`、`ntfscp`、`ntfsls`、`ntfscat`、`ntfsfix` |
@@ -18,9 +18,9 @@
 
 ## 运行与验证
 
-五个工具均通过 `@loader_path/../lib` 查找库。移动时保留 `bin/` 和 `lib/` 的相对位置即可。库仅依赖系统的 CoreFoundation 和 libSystem，工具直接依赖随包的库和 libSystem。其他调用方需要自行配置指向库目录的 rpath。把调用方放在同一 `bin/` 下时，可使用 `-Wl,-rpath,@loader_path/../lib`。
+动态库和五个工具都包含 arm64 与 x86_64。五个工具均通过 `@loader_path/../lib` 查找库。移动时保留 `bin/` 和 `lib/` 的相对位置即可。库仅依赖系统的 CoreFoundation 和 libSystem，工具直接依赖随包的库和 libSystem。其他调用方需要自行配置指向库目录的 rpath。把调用方放在同一 `bin/` 下时，可使用 `-Wl,-rpath,@loader_path/../lib`。
 
-构建脚本用 `lipo`、`otool` 和 `codesign` 检查架构、最低系统版本、安装名、加载路径、依赖和签名。随后在新建的 64 MiB 稀疏普通文件中快速创建 NTFS 卷，把源码压缩包写为 `测试.bin`，检查目录、逐字节比对读回内容，最后运行 `ntfsfix --no-action`。测试只处理脚本创建的临时文件，退出时清理。工具输出的 `Mounting volume` 指库在进程内打开卷，测试不会执行系统挂载。请勿把这些上游格式化或写入工具用于真实设备。
+构建脚本用 `lipo`、`otool` 和 `codesign` 检查架构、最低系统版本、安装名、加载路径、依赖和签名。每个能运行的架构都会单独在新建的 64 MiB 稀疏普通文件中快速创建 NTFS 卷，把源码压缩包写为 `测试.bin`，检查目录、逐字节比对读回内容，最后运行 `ntfsfix --no-action`。测试只处理脚本创建的临时文件，退出时清理。工具输出的 `Mounting volume` 指库在进程内打开卷，测试不会执行系统挂载。请勿把这些上游格式化或写入工具用于真实设备。
 
 可用以下命令将源码单独重建到临时目录，比较本机产物。
 
@@ -38,7 +38,7 @@
 )
 ```
 
-本次在 macOS 27.2.1、Apple Clang 21.0.0、SDK 27.2 下完成独立重建，两次结果逐字节一致。不同 SDK 或链接器版本可能产生不同的二进制。六个 Mach-O 的 `minos` 均为 13.0，尚未在 macOS 13 真机运行。签名为 Apple 链接器生成的临时签名，发行签名和公证需由下游处理。
+本次在 macOS 27.2.1、Apple Clang 21.0.0、SDK 27.2 下完成独立重建，两次结果逐字节一致。不同 SDK 或链接器版本可能产生不同的二进制。六个 Mach-O 文件在两种架构下均标明 `minos 13.0`，尚未在 macOS 13 真机运行。签名为 Apple 链接器生成的临时签名，发行签名和公证需由下游处理。
 
 ## 源码与构建选择
 

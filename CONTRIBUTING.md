@@ -12,7 +12,7 @@ Never attach a disk image that contains personal data. Reproduce problems on a f
 
 ## Development setup
 
-Requirements: an Apple Silicon Mac with macOS 13 or later, Xcode Command Line Tools, Rust stable (`rustup`), Python 3.9 or later for the verification scripts.
+Requirements: an Intel or Apple Silicon Mac with macOS 13 or later, Xcode Command Line Tools, Rust stable (`rustup`), Python 3.9 or later for the verification scripts.
 
 ```sh
 ./scripts/build-ntfs.sh                 # builds libntfs-3g from vendor/ and self-tests it
@@ -20,6 +20,16 @@ cargo build --locked --release -p localnfs-cli
 ```
 
 `build-ntfs.sh` only formats a new temporary regular file. It writes `vendor/ntfs-3g/{bin,include,lib}`, which are build outputs and are not committed.
+
+## Universal 2
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/build-universal.sh
+./scripts/verify-cross-arch.py         # Apple Silicon with Rosetta, disposable NFS mounts
+```
+
+The build checks both slices and runs a sandboxed read-only report on each architecture this Mac can execute. To check an unpacked distribution after building the NTFS tools, run `./scripts/verify-universal.sh <directory>`. The cross-architecture test requires both slices to run and checks a round trip on a single NTFS image.
 
 ## Tests
 
@@ -62,7 +72,7 @@ LocalNFS is dual-licensed by component (see [NOTICE.md](NOTICE.md)). Unless you 
 Maintainers only:
 
 1. Move the `Unreleased` changelog entries under a new version and update `version` in the root `Cargo.toml`.
-2. Run the full test list above, then `./scripts/package-release.sh`, which builds the release archive, the source archive and `SHA256SUMS` in `dist/`.
+2. Install both Rust targets as above and run the full test list, then use `./scripts/package-release.sh` from a clean checkout, which builds the release archive, the source archive and `SHA256SUMS` in `dist/`.
 3. Tag `vX.Y.Z`, push the tag, and create a GitHub release with the files from `dist/` and the changelog section as notes.
 
 ## Security issues

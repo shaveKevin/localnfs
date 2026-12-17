@@ -16,6 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "vendor" / "ntfs-3g"
+HOST_ARCH = platform.machine()
+TARGETS = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 VERSION = "ntfs-3g-2026.9.28"
 SHA256 = "8a75293f07bf40df5701d296de32a4cb0e46d6ae135abb4f41b438df9868a390"
 SUITES = ("images", "streams", "stream_io", "native_boundary", "batch", "safety_bridge")
@@ -96,7 +98,7 @@ def build_library(work, vendor, asan_only):
             "macosx",
             "clang",
             "-target",
-            "arm64-apple-macos13.0",
+            f"{HOST_ARCH}-apple-macos13.0",
             "-std=gnu11",
             "-fno-strict-aliasing",
             "-Werror=unguarded-availability",
@@ -126,7 +128,7 @@ def build_library(work, vendor, asan_only):
 
 
 def build_tests(work, library):
-    target = "aarch64-apple-darwin"
+    target = TARGETS[HOST_ARCH]
     for name in ("Cargo.toml", "Cargo.lock"):
         shutil.copy(ROOT / name, work)
     shutil.copytree(ROOT / "crates", work / "crates")
@@ -259,8 +261,8 @@ def main():
     )
     args = parser.parse_args()
     require(
-        os.geteuid() and (platform.system(), platform.machine()) == ("Darwin", "arm64"),
-        "Use a regular user on native arm64 macOS",
+        os.geteuid() and platform.system() == "Darwin" and HOST_ARCH in TARGETS,
+        "Use a regular user on Apple Silicon or Intel macOS",
     )
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, interrupted)

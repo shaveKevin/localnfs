@@ -24,8 +24,8 @@ for flag in "$@"; do
         *) echo "Unknown option: $flag" >&2; exit 2 ;;
     esac
 done
-if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 || "$EUID" == 0 ]]; then
-    echo "Run as a regular user on Apple Silicon macOS." >&2
+if [[ $(uname -s) != Darwin || ! $(uname -m) =~ ^(arm64|x86_64)$ || $EUID == 0 ]]; then
+    echo "Run as a regular user on Apple Silicon or Intel macOS." >&2
     exit 1
 fi
 if [[ ! -x vendor/ntfs-3g/bin/mkntfs || ! -f vendor/ntfs-3g/lib/libntfs-3g.91.dylib ]]; then

@@ -1,6 +1,8 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // Apple's linker only signs arm64 by default. Sign both slices before lipo.
+    println!("cargo:rustc-link-arg-bin=localnfs=-Wl,-adhoc_codesign");
     // Keep paths relocatable both in the app and beside the privileged helper.
     for path in ["@executable_path/lib", "@executable_path/../../Frameworks"] {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{path}");

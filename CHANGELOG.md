@@ -12,6 +12,8 @@ First public release.
 
 ### Added
 
+- Universal 2 for Intel and Apple Silicon Macs running macOS 13 or later. The updated 1.0.0 archive replaces the initial arm64-only download. The CLI, NTFS library and all five image tools build for both architectures.
+
 - `localnfs` command: mounts an external NTFS partition, an NTFS partition image or a temporary memory volume through the macOS NFSv4.0 client over a private Unix socket. No kernel extension, FUSE or SIP change is required.
 - NFSv4.0 server (`localnfs-server`): ONC RPC and XDR, COMPOUND, leases, share reservations, open state, byte-range locks, `READ`/`WRITE`/`COMMIT`, named attributes, a replay cache, and a per-connection three-stage request pipeline.
 - Filesystem layer (`localnfs-vfs`): async `Vfs` trait, `ExportFs` with read-only policy, short-lived caches, named-attribute directories and synthetic handles, and a `MemFs` reference backend.

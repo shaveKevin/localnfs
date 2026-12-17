@@ -10,7 +10,7 @@ Most design and validation documents are currently written in Chinese.
 | [ENGINE-OPTIMIZATION.md](ENGINE-OPTIMIZATION.md) | Earlier engine optimizations and their verification |
 | [SAFETY-TESTS.md](SAFETY-TESTS.md) | Miri, AddressSanitizer and UndefinedBehaviorSanitizer runs (`check-engine.sh --safety`) |
 | [SOAK.md](SOAK.md) | Multi-volume endurance and resource exhaustion tests (`check-engine.sh --soak`) |
-| [NTFS-BUILD.md](NTFS-BUILD.md) | Rebuilding NTFS-3G 2026.9.28 on Apple Silicon |
+| [NTFS-BUILD.md](NTFS-BUILD.md) | Rebuilding NTFS-3G 2026.9.28 on Intel and Apple Silicon Macs |
 | [VENDOR-SAFETY.md](VENDOR-SAFETY.md) | Diagnostic sanitizer build of NTFS-3G |
 
 Crate documentation:

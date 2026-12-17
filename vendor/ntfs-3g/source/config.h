@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* ntfs-3g 2026.9.28, arm64 macOS 13+. Darwin features used by libntfs-3g
+/* ntfs-3g 2026.9.28, arm64 and x86_64 macOS 13+. Darwin features used by libntfs-3g
  * and the five ntfsprogs built by build.sh. No FUSE, gettext or crypto. */
 #pragma once
 

@@ -1,6 +1,35 @@
 # LocalNFS 验证记录
 
-> 本页是历史记录。最新的进程隔离、恢复副本、旧版互通、压力测试及限制见[引擎加固与验证](ENGINE-HARDENING.md)。
+## 1.0.0 Universal 2
+
+2026-12-17，在 Apple Silicon、macOS 27.2.1、SDK 27.2 和 Rust 1.100.0 上测试。两个架构各自编译 C 桥及 CLI，合并后逐一核对 CLI 和动态库的架构、签名、依赖、加载路径和最低部署版本 13.0。五个 NTFS 镜像工具也包含两种架构。
+
+| 本机验证 | arm64 原生 | x86_64 经 Rosetta |
+| --- | ---: | ---: |
+| 工作区 Debug 测试 | 274 通过 | 274 通过 |
+| 工作区 Release 测试 | 274 通过 | 274 通过 |
+| 默认跳过的 3 项大目录测试，另以 Release 运行 | 3 通过 | 3 通过 |
+| 私有镜像经 macOS NFS 客户端实际挂载 | 17 组通过 | 17 组通过 |
+| AppleDouble 模拟数据迁移、工作进程隔离与退出 | 通过 | 通过 |
+
+大目录测试覆盖 400 万个合成键、20 万个目录项及真实挂载下的 10 万文件。两种架构还交替挂载同一镜像，arm64 写入中文文件名、二进制扩展属性和资源叉，x86_64 核对后改名、追加内容并同步，最后 arm64 只读重挂，核对内容、元数据和镜像散列。原生 arm64 另通过虚拟分区、三版 FUSE 接口、Miri、ASan 与 UBSan 验证。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/build-universal.sh
+./scripts/check-engine.sh --virtual --safety
+# 以下跨架构测试要求 Apple Silicon 和 Rosetta
+cargo test --workspace --locked --target x86_64-apple-darwin
+cargo test --workspace --locked --target x86_64-apple-darwin --release
+./scripts/verify-macos.py --engine target/x86_64-apple-darwin/release/localnfs
+./scripts/verify-cross-arch.py
+```
+
+[CI](../.github/workflows/ci.yml) 分别使用 Intel 和 Apple Silicon macOS 运行器验证通用构建及本机测试。上述本机测试未覆盖 Intel 实机外接盘、macOS 13 真机、真实断电或 Windows 磁盘检查。系统版本下限由构建目标指定。
+
+## 历史验证
+
+> 进程隔离、恢复副本、旧版互通、压力测试及限制见[引擎加固与验证](ENGINE-HARDENING.md)。
 
 本页保留较早一轮构建时的结果和限制。打包后的引擎更改、当前并发策略、百万文件测试和复测命令见 [LocalNFS 引擎优化验证](ENGINE-OPTIMIZATION.md)。
 

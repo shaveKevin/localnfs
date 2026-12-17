@@ -20,9 +20,9 @@ NFS 服务端和文件系统抽象层是独立的 Rust crate，采用宽松许�
 
 ## 状态
 
-LocalNFS 1.0.0 是第一个公开版本。已在 Apple Silicon 上的 macOS 27.2 用私有磁盘镜像、虚拟块设备和一块外接 USB 机械硬盘测试，见 [docs/VALIDATION.md](docs/VALIDATION.md) 和 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
+LocalNFS 1.0.0 提供 **Universal 2 通用包**，同一份程序和 NTFS 动态库可在 Intel 和 Apple Silicon（M 系列）Mac 上原生运行。已在 macOS 27.2.1 上分别用 arm64 原生进程和 Rosetta 下的 x86_64 进程实挂私有镜像。详见[验证记录](docs/VALIDATION.md)和[外接硬盘性能测试](docs/PERFORMANCE.md)。
 
-尚**未**验证：真实断电、Windows `chkdsk` 往返、其他 macOS 版本、Intel Mac。读写挂载任何卷之前请先备份，并先用 `--read-only` 试用。
+尚未验证真实断电、Windows `chkdsk` 往返和 Intel 实机外接硬盘挂载。读写挂载任何卷之前请先备份，并先用 `--read-only` 试用。
 
 ## 性能
 
@@ -53,23 +53,23 @@ LocalNFS 1.0.0 是第一个公开版本。已在 Apple Silicon 上的 macOS 27.2
 
 ## 安装
 
-要求：Apple Silicon 的 Mac，macOS 13 或更新版本。
+适用于 macOS 13 或更新版本的 Intel（x86_64）和 Apple Silicon（arm64）Mac。
 
 ### 预编译版本
 
-从 [Releases](https://github.com/shaveKevin/localnfs/releases) 下载 `localnfs-1.0.0-macos-arm64.tar.gz`，用 `SHA256SUMS` 校验后解压。`lib/` 目录要和 `localnfs` 可执行文件放在一起。
+从 [Releases](https://github.com/shaveKevin/localnfs/releases) 下载 `localnfs-1.0.0-macos-universal2.tar.gz`，用 `SHA256SUMS` 校验后解压。`lib/` 目录要和 `localnfs` 可执行文件放在一起。
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar -xzf localnfs-1.0.0-macos-arm64.tar.gz
-cd localnfs-1.0.0-macos-arm64
+tar -xzf localnfs-1.0.0-macos-universal2.tar.gz
+cd localnfs-1.0.0-macos-universal2
 xattr -dr com.apple.quarantine .   # 二进制只做了临时签名，没有公证
 ./localnfs --version
 ```
 
 ### 从源码构建
 
-需要 Xcode Command Line Tools、Rust（stable）和原生 arm64 终端。第一步会用 `vendor/` 里的源码包编译 libntfs-3g，并在临时镜像上自检。
+构建本机版本需要 Xcode Command Line Tools 和 Rust 稳定版。第一步会用 `vendor/` 里的源码包编译 libntfs-3g，并在临时镜像上自检。
 
 ```sh
 git clone https://github.com/shaveKevin/localnfs.git
@@ -80,6 +80,14 @@ target/release/localnfs --help
 ```
 
 可执行文件通过 `@executable_path/lib` 加载 `target/release/lib/libntfs-3g.91.dylib`。
+
+如需生成同时支持两种架构的通用版本，在源码根目录执行以下命令。脚本也会编译 NTFS 动态库和配套工具。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/build-universal.sh
+target/universal2/release/localnfs --version
+```
 
 ## 快速上手
 
@@ -252,7 +260,7 @@ localnfs --image volume-copy.raw --read-only --no-mount --recovery-dir "$session
 
 ## 限制
 
-- 只支持 Apple Silicon 和 macOS 13 及以上版本。
+- 要求 Intel 或 Apple Silicon Mac，系统为 macOS 13 或更新版本。
 - macOS 把卷识别为 NFS 挂载：Spotlight 不会索引，时间机器不会备份，少数应用会拒绝网络卷。
 - 一个进程服务一个卷。只接受外接分区和分区镜像，从不接受内置卷或整块磁盘。
 - 不支持：除经过严格校验的 Windows 相对符号链接（只读导出）以外的重解析点、EFS 解密、完整的 Windows ACL 映射、NFS 委托，以及与 libfuse 的二进制兼容。见[原生接口与特殊对象](crates/localnfs-ntfs/NATIVE-BOUNDARY.md)。

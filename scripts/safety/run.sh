@@ -16,10 +16,12 @@ case "$mode" in
 esac
 cd "$(dirname "$0")/../.."
 if [[ "$mode" != pure && "$mode" != miri ]]; then
-    if [[ "$EUID" == 0 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-        echo "Image tests require a regular user on Apple Silicon macOS." >&2
+    host_arch=$(uname -m)
+    if [[ $EUID == 0 || $(uname -s) != Darwin || ! $host_arch =~ ^(arm64|x86_64)$ ]]; then
+        echo "Image tests require a regular user on Apple Silicon or Intel macOS." >&2
         exit 1
     fi
+    target=${host_arch/arm64/aarch64}-apple-darwin
     for tool in mkntfs ntfscp ntfscat ntfsfix; do
         if [[ ! -x vendor/ntfs-3g/bin/$tool ]]; then
             echo "Prepare the vendored tools with ./scripts/build-ntfs.sh first." >&2
@@ -78,10 +80,10 @@ else
     runtime=$(xcrun --sdk macosx clang -print-resource-dir)/lib/darwin
     export CARGO_ENCODED_RUSTFLAGS="-Clink-arg=$runtime/libclang_rt.asan_osx_dynamic.dylib"$'\x1f'"-Clink-arg=-Wl,-rpath,$runtime"
 fi
-args=(test --locked --offline --target aarch64-apple-darwin -p localnfs-ntfs
+args=(test --locked --offline --target "$target" -p localnfs-ntfs
     --test images --test streams --test stream_io --test batch --test native_boundary --test safety_bridge)
 cargo "${args[@]}" --no-run
-deps="$CARGO_TARGET_DIR/aarch64-apple-darwin/debug"
+deps="$CARGO_TARGET_DIR/$target/debug"
 # Fail if the build recipe changes and the C instrumentation stops applying.
 nm -u "$(find "$deps/build" -name bridge.o -print)" > symbols
 grep -q '__ubsan_handle_' symbols || { echo "Missing UBSan in bridge.o" >&2; exit 1; }

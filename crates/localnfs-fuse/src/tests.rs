@@ -82,7 +82,18 @@ impl Fixture {
             .join(format!("c-fuse-{}-{id}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let path = dir.join("fixture.so");
-        let output = Command::new("cc")
+        let mut compiler = Command::new("cc");
+        // A translated test process must load a fixture of its own architecture.
+        #[cfg(target_os = "macos")]
+        compiler.args([
+            "-arch",
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            },
+        ]);
+        let output = compiler
             .args([
                 "-std=gnu11",
                 "-Wall",

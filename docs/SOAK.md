@@ -1,6 +1,6 @@
 # macOS 镜像耐久与资源耗尽测试
 
-在仓库根目录以普通用户运行 [verify-soak.py](../scripts/verify-soak.py)。需要 Apple Silicon macOS、Python 3.9 或更高版本、[项目自带的 NTFS 工具](NTFS-BUILD.md)，以及会在 `ready` 中报告独立 `workerPid` 的 CLI。脚本不编译引擎。默认从 `target/debug` 复制 CLI 和配套的 `lib/libntfs-3g.91.dylib` 到本次私有目录，记录 CLI 的 SHA-256，所有轮次复用同一份副本。
+在仓库根目录以普通用户运行 [verify-soak.py](../scripts/verify-soak.py)。需要 Intel 或 Apple Silicon Mac、Python 3.9 或更高版本、[项目自带的 NTFS 工具](NTFS-BUILD.md)，以及会在 `ready` 中报告独立 `workerPid` 的 CLI。脚本不编译引擎。默认从 `target/debug` 复制 CLI 和配套的 `lib/libntfs-3g.91.dylib` 到本次私有目录，记录 CLI 的 SHA-256，所有轮次复用同一份副本。
 
 ```sh
 # 默认 6 轮，每轮至少 30 秒，两个卷各两个请求线程

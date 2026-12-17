@@ -14,11 +14,19 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", lib.display());
     let object = out.join("bridge.o");
+    // Build scripts execute on the host, which may differ from the Cargo target.
+    let arch = match env::var("TARGET").unwrap().as_str() {
+        "aarch64-apple-darwin" => "arm64",
+        "x86_64-apple-darwin" => "x86_64",
+        target => panic!("unsupported NTFS target: {target}"),
+    };
     let status = Command::new("xcrun")
         .args([
             "--sdk",
             "macosx",
             "clang",
+            "-arch",
+            arch,
             "-std=gnu11",
             "-DHAVE_CONFIG_H",
             "-fno-strict-aliasing",

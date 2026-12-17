@@ -1,15 +1,15 @@
-# Corresponding source for NTFS-3G 2026.9.28 on Apple Silicon
+# Corresponding source for NTFS-3G 2026.9.28 on Intel and Apple Silicon
 
-This directory is self-contained. On an arm64 Mac with Xcode or the Command
+This directory is self-contained. On either type of Mac with Xcode or the Command
 Line Tools and a macOS 13 or newer SDK, run the following from this directory.
 
 ```sh
-/bin/bash build.sh ./ntfs-3g-arm64
+/bin/bash build.sh ./ntfs-3g-universal2
 ```
 
 The build verifies the archive, compiles the library and five image utilities
-using the supplied Darwin configuration, and checks them on a disposable
-64 MiB regular file. It writes `bin/`, `include/` and `lib/` under the output
+as Universal 2 binaries using the supplied Darwin configuration, and checks
+each runnable architecture on its own disposable 64 MiB regular file. It writes `bin/`, `include/` and `lib/` under the output
 directory. Keep `bin/` and `lib/` together when moving the tools. The build
 requires no network access, system installation, device or system mount.
 

@@ -3,8 +3,9 @@
 # Run on each macOS host. Never infer runtime compatibility from minos.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# -ne 0 || $EUID == 0 || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    echo "Run without arguments as an ordinary user on Apple Silicon macOS." >&2
+host_arch=$(uname -m)
+if [[ $# -ne 0 || $EUID == 0 || $(uname -s) != Darwin || ! $host_arch =~ ^(arm64|x86_64)$ ]]; then
+    echo "Run without arguments as an ordinary user on Apple Silicon or Intel macOS." >&2
     exit 2
 fi
 export PATH="$HOME/.cargo/bin:$PATH" CARGO_NET_OFFLINE=true
@@ -17,10 +18,16 @@ rustc -Vv
 cargo build --locked --release -p localnfs-cli
 cmp vendor/ntfs-3g/lib/libntfs-3g.91.dylib target/release/lib/libntfs-3g.91.dylib
 for binary in target/release/{localnfs,lib/libntfs-3g.91.dylib} vendor/ntfs-3g/bin/{mkntfs,ntfscat,ntfscp,ntfsfix,ntfsls}; do
-    /usr/bin/lipo -verify_arch arm64 "$binary"
-    /usr/bin/codesign --verify --strict "$binary"
-    /usr/bin/otool -arch arm64 -l "$binary" | awk '$1=="minos" && $2=="13.0" {seen=1} END {exit !seen}'
-    /usr/bin/otool -arch arm64 -L "$binary" | awk '
+    # Cargo builds the CLI natively; the bundled NTFS tools and library are universal.
+    if [[ $binary == target/release/localnfs ]]; then
+        /usr/bin/lipo "$binary" -verify_arch "$host_arch"
+    else
+        /usr/bin/lipo "$binary" -verify_arch arm64
+        /usr/bin/lipo "$binary" -verify_arch x86_64
+    fi
+    /usr/bin/codesign --verify --strict --all-architectures "$binary"
+    /usr/bin/otool -arch "$host_arch" -l "$binary" | awk '$1=="minos" && $2=="13.0" {seen=1} END {exit !seen}'
+    /usr/bin/otool -arch "$host_arch" -L "$binary" | awk '
         /^\t/ && $1 !~ /^(\/usr\/lib\/|\/System\/Library\/|@rpath\/libntfs-3g\.91\.dylib$|@loader_path\/([.][.]\/)?lib\/libntfs-3g\.91\.dylib$)/ {
             print "Unexpected dependency", $1
             bad=1
@@ -35,4 +42,4 @@ done
 /usr/bin/python3 -B scripts/verify-fuse.py
 /usr/bin/python3 -B scripts/verify-legacy.py
 /usr/bin/python3 -B scripts/verify-isolation.py
-echo "PASS on macOS $(/usr/bin/sw_vers -productVersion) $(/usr/bin/uname -m)"
+echo "PASS on macOS $(/usr/bin/sw_vers -productVersion) $host_arch"

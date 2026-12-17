@@ -8,8 +8,9 @@ unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
 
 fail() { echo "ntfs-3g: $*" >&2; exit 1; }
 [[ $# -le 1 ]] || fail "usage: $0 [output-directory]"
-[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "requires native arm64 macOS"
-output=${1:-"$PWD/ntfs-3g-arm64"}
+host=$(uname -m)
+[[ $(uname -s) == Darwin && ( $host == arm64 || $host == x86_64 ) ]] || fail "requires macOS on Apple silicon or Intel"
+output=${1:-"$PWD/ntfs-3g-universal2"}
 [[ $output == /* ]] || output=$PWD/$output
 cd "$(dirname "$0")"
 source_dir=$PWD
@@ -24,7 +25,9 @@ cd "$work/ntfs-3g-2026.9.28"
 cp "$source_dir/config.h" .
 /usr/bin/patch -F 0 -p1 < "$source_dir/darwin-runlist.patch"
 mkdir -p out/{bin,lib}
-cc=(xcrun --sdk macosx clang -target arm64-apple-macos13.0 -std=gnu11 -O2
+# Ask the linker to sign the Intel slice too. Only arm64 defaults to signing.
+cc=(xcrun --sdk macosx clang -arch arm64 -arch x86_64 -mmacosx-version-min=13.0
+    -Wl,-adhoc_codesign -std=gnu11 -O2
     -fno-strict-aliasing -Werror=unguarded-availability -DHAVE_CONFIG_H -I. -Iinclude/ntfs-3g)
 
 # libntfs-3g/Makefile.am selects unix_io on Darwin. Libtool version-info 91
@@ -46,42 +49,55 @@ for tool in mkntfs ntfscat ntfscp ntfsls ntfsfix; do
 done
 
 # Check the actual Mach-O files before replacing any previous build.
-[[ $(otool -D "out/lib/$library" | tail -1) == "@rpath/$library" ]] || fail "wrong dylib ID"
 for file in out/lib/* out/bin/*; do
-    [[ $(lipo -archs "$file") == arm64 ]] || fail "$file: wrong architecture"
-    commands=$(otool -l "$file")
-    minos=$(awk '$1 == "minos" {print $2}' <<< "$commands")
-    [[ $minos == 13.0 || $minos == 13.0.0 ]] || fail "$file: minimum OS $minos"
-    if [[ $file == out/bin/* ]]; then
-        rpath=$(awk '$1 == "path" {print $2}' <<< "$commands")
-        [[ $rpath == @loader_path/../lib ]] || fail "$file: wrong rpath"
-    fi
-    deps=$(otool -L "$file" | awk 'NR > 1 {print $1}')
-    while read -r dep; do
-        case "$dep" in
-            "@rpath/$library"|/usr/lib/libSystem.B.dylib|/System/Library/Frameworks/CoreFoundation.framework/*) ;;
-            *) fail "$file: unexpected dependency $dep" ;;
-        esac
-    done <<< "$deps"
-    codesign --verify --strict "$file"
+    case $(lipo -archs "$file") in
+        "arm64 x86_64"|"x86_64 arm64") ;;
+        *) fail "$file: expected Universal 2" ;;
+    esac
+    codesign --verify --strict --all-architectures "$file"
+    for slice in arm64 x86_64; do
+        commands=$(otool -arch "$slice" -l "$file")
+        minos=$(awk '$1 == "minos" {print $2}' <<< "$commands")
+        [[ $minos == 13.0 || $minos == 13.0.0 ]] || fail "$file ($slice): minimum OS $minos"
+        if [[ $file == out/bin/* ]]; then
+            rpath=$(awk '$1 == "path" {print $2}' <<< "$commands")
+            [[ $rpath == @loader_path/../lib ]] || fail "$file ($slice): wrong rpath"
+        else
+            [[ $(otool -arch "$slice" -D "$file" | tail -1) == "@rpath/$library" ]] || fail "$file ($slice): wrong dylib ID"
+        fi
+        deps=$(otool -arch "$slice" -L "$file" | awk 'NR > 1 {print $1}')
+        while read -r dep; do
+            case "$dep" in
+                "@rpath/$library"|/usr/lib/libSystem.B.dylib|/System/Library/Frameworks/CoreFoundation.framework/*) ;;
+                *) fail "$file ($slice): unexpected dependency $dep" ;;
+            esac
+        done <<< "$deps"
+    done
 done
 
 # No supplied path is ever passed to a formatter. Only use a new regular
 # file in the private temporary directory. No system mount is involved.
 export LC_ALL=en_US.UTF-8
-image=$work/test.raw
-mkfile -n 64m "$image"
-[[ -f $image && ! -L $image ]] || fail "invalid temporary image"
-out/bin/mkntfs --force --quick --quiet --label LocalNFS "$image"
-out/bin/ntfscp "$image" "$source_dir/$archive" /测试.bin
-out/bin/ntfsls "$image" | grep -Fx 测试.bin
-out/bin/ntfscat "$image" /测试.bin > "$work/readback"
-cmp "$source_dir/$archive" "$work/readback"
-out/bin/ntfsfix --no-action "$image"
+for slice in arm64 x86_64; do
+    if [[ $slice != "$host" ]] && ! arch "-$slice" /usr/bin/true 2>/dev/null; then
+        echo "Skipping $slice runtime test (unavailable on this Mac)"
+        continue
+    fi
+    echo "Testing NTFS tools ($slice)"
+    image=$work/test-$slice.raw
+    mkfile -n 64m "$image"
+    [[ -f $image && ! -L $image ]] || fail "invalid temporary image"
+    arch "-$slice" out/bin/mkntfs --force --quick --quiet --label LocalNFS "$image"
+    arch "-$slice" out/bin/ntfscp "$image" "$source_dir/$archive" /测试.bin
+    arch "-$slice" out/bin/ntfsls "$image" | grep -Fx 测试.bin
+    arch "-$slice" out/bin/ntfscat "$image" /测试.bin > "$work/readback"
+    cmp "$source_dir/$archive" "$work/readback"
+    arch "-$slice" out/bin/ntfsfix --no-action "$image"
+done
 
 mkdir -p "$output"/{bin,lib,include/ntfs-3g}
 install -C -m 755 "out/lib/$library" "$output/lib/"
 ln -sfn "$library" "$output/lib/libntfs-3g.dylib"
 install -C -m 755 out/bin/* "$output/bin/"
 install -C -m 644 include/ntfs-3g/*.h "$output/include/ntfs-3g/"
-echo "Verified ntfs-3g 2026.9.28 for arm64 macOS 13.0 in $output"
+echo "Verified ntfs-3g 2026.9.28 for Universal 2 macOS 13.0 in $output"

@@ -18,19 +18,30 @@ env:
 
 jobs:
   test:
-    name: Build and test (macOS arm64)
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    name: Build and test (macOS ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build libntfs-3g from the vendored source
-        run: ./scripts/build-ntfs.sh
+      - name: Build and verify Universal 2 from source
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          ./scripts/build-universal.sh
 
       - name: Format
         run: cargo fmt --all --check
@@ -43,7 +54,5 @@ jobs:
         # locally through scripts/check-engine.sh.
         run: cargo test --workspace --locked
 
-      - name: Build the release binary
-        run: |
-          cargo build --workspace --release --locked
-          target/release/localnfs --version
+      - name: Test the native release profile
+        run: cargo test --workspace --release --locked
