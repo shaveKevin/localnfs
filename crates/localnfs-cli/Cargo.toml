@@ -23,5 +23,5 @@ tracing-subscriber.workspace = true
 libc = "0.2"
 serde_json = "1"
 localnfs-ntfs = { path = "../localnfs-ntfs" }
-getrandom = "0.3"
+getrandom = "0.4"
 unicode-normalization = "0.1"
