@@ -1,0 +1,12 @@
+# Build outputs
+/target/
+/dist/
+# Produced by scripts/build-ntfs.sh from vendor/ntfs-3g/source
+/vendor/ntfs-3g/bin/
+/vendor/ntfs-3g/include/
+/vendor/ntfs-3g/lib/
+
+# Local tooling
+.DS_Store
+__pycache__/
+/.ruff_cache/

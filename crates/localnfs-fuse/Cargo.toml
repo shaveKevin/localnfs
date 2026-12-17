@@ -1,0 +1,27 @@
+[package]
+name = "localnfs-fuse"
+version.workspace = true
+edition.workspace = true
+description = "High-level C callback filesystem source adapter for LocalNFS"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["fuse", "filesystem", "macos", "nfs", "ffi"]
+categories = ["filesystem", "api-bindings"]
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+async-trait.workspace = true
+libc = "0.2"
+tokio.workspace = true
+localnfs-vfs = { path = "../localnfs-vfs" }
+
+[features]
+default = ["mount"]
+mount = ["dep:localnfs-server"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+localnfs-server = { path = "../localnfs-server", optional = true }

@@ -1,0 +1,49 @@
+--- a/libntfs-3g/runlist.c
++++ b/libntfs-3g/runlist.c
+@@ -854,12 +854,16 @@
+ 		 * didn't make up the NTFS specs and Windows NT4 treats the run
+ 		 * length as a signed value so that's how it is...
+ 		 */
++		/* LocalNFS, 2026-12-17. Both fields must fit a signed
++		 * 64-bit value. Check indices before dereferencing, allowing
++		 * sign extension by multiplication even for negative deltas. */
+ 		b = *buf & 0xf;
++		if (b > 8 || (*buf >> 4) > 8 ||
++				b + (*buf >> 4) >= attr_end - buf)
++			goto io_error;
+ 		if (b) {
+-			if (buf + b > attr_end)
+-				goto io_error;
+ 			for (deltaxcn = (s8)buf[b--]; b; b--)
+-				deltaxcn = (deltaxcn << 8) + buf[b];
++				deltaxcn = deltaxcn * 256 + buf[b];
+ 		} else { /* The length entry is compulsory. */
+ 			ntfs_log_debug("Missing length entry in mapping pairs "
+ 					"array.\n");
+@@ -879,7 +883,8 @@
+ 		 */
+ 		rl[rlpos].length = deltaxcn;
+ 		/* Increment the current vcn by the current run length. */
+-		vcn += deltaxcn;
++		if (__builtin_add_overflow(vcn, deltaxcn, &vcn))
++			goto io_error;
+ 		/*
+ 		 * There might be no lcn change at all, as is the case for
+ 		 * sparse clusters on NTFS 3.0+, in which case we set the lcn
+@@ -891,12 +896,11 @@
+ 			/* Get the lcn change which really can be negative. */
+ 			u8 b2 = *buf & 0xf;
+ 			b = b2 + ((*buf >> 4) & 0xf);
+-			if (buf + b > attr_end)
++			for (deltaxcn = (s8)buf[b--]; b > b2; b--)
++				deltaxcn = deltaxcn * 256 + buf[b];
++			/* Change the current lcn to it's new value. */
++			if (__builtin_add_overflow(lcn, deltaxcn, &lcn))
+ 				goto io_error;
+-			for (deltaxcn = (s8)buf[b--]; b > b2; b--)
+-				deltaxcn = (deltaxcn << 8) + buf[b];
+-			/* Change the current lcn to it's new value. */
+-			lcn += deltaxcn;
+ #ifdef DEBUG
+ 			/*
+ 			 * On NTFS 1.2-, apparently can have lcn == -1 to

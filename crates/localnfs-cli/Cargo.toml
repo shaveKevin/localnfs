@@ -1,0 +1,27 @@
+[package]
+name = "localnfs-cli"
+version.workspace = true
+edition.workspace = true
+description = "Mount NTFS volumes read/write on macOS without kernel extensions, through the built-in NFS client"
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ntfs", "macos", "nfs", "mount", "filesystem"]
+categories = ["filesystem", "command-line-utilities"]
+license = "GPL-2.0-or-later"
+
+[[bin]]
+name = "localnfs"
+path = "src/main.rs"
+
+[dependencies]
+localnfs-vfs = { path = "../localnfs-vfs" }
+localnfs-server = { path = "../localnfs-server" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+libc = "0.2"
+serde_json = "1"
+localnfs-ntfs = { path = "../localnfs-ntfs" }
+getrandom = "0.3"
+unicode-normalization = "0.1"

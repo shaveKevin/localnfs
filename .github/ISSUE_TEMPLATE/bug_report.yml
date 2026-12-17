@@ -1,0 +1,77 @@
+name: Bug report
+description: Something went wrong, or a test report from your Mac
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Never attach a disk image or logs that contain personal data.
+        Security problems belong in a private report, see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: LocalNFS version
+      description: Output of `localnfs --version`, or the commit you built.
+      placeholder: localnfs 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 15.3, MacBook Air M2
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Source
+      options:
+        - External partition (--device)
+        - Partition image (--image)
+        - Memory volume (--mem)
+    validations:
+      required: true
+  - type: input
+    id: drive
+    attributes:
+      label: Drive and connection
+      description: For --device. Model, HDD or SSD, USB 2/3, hub or direct.
+      placeholder: WD Elements 1 TB HDD, USB 3, direct
+  - type: input
+    id: formatted
+    attributes:
+      label: How the volume was created
+      placeholder: Formatted by Windows 11, also used with FUSE-T
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command line. Replace personal paths if needed.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: Run with `--json` and include stdout and stderr. `RUST_LOG=debug` gives more detail.
+      render: text
+  - type: textarea
+    id: report
+    attributes:
+      label: Recovery report
+      description: If a write was interrupted, the output of `localnfs --image <copy> --recovery-report` or `--device <partition> --recovery-report`.
+      render: json
+  - type: textarea
+    id: chkdsk
+    attributes:
+      label: Windows chkdsk result
+      description: Optional, but very valuable after read/write use.
+      render: text
