@@ -49,6 +49,8 @@ Real power loss, a Windows `chkdsk` round trip and mounting a physical drive on 
 
 Same Mac, alternating runs, medians. FUSE-T means go-nfsv4 with ntfs-3g. Full method and raw data: [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (Chinese).
 
+![On a USB hard drive, LocalNFS took less time to create files, manage directories, stat and list entries. FUSE-T with ntfs-3g took less time to rename and delete files.](docs/ntfs-usb.svg)
+
 External WD Elements 1 TB hard disk on a USB 2.0 link, empty NTFS partition:
 
 | Workload | LocalNFS | FUSE-T |

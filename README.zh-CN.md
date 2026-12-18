@@ -28,6 +28,8 @@ LocalNFS 1.0.0 提供 **Universal 2 通用包**，同一份程序和 NTFS 动态
 
 同一台 Mac，交替运行，取中位数。FUSE-T 指 go-nfsv4 加 ntfs-3g。完整方法和原始数据见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
 
+![USB 硬盘实测，LocalNFS 创建文件、创建并删除目录、查询属性和列目录更快，FUSE-T 搭配 ntfs-3g 改名和删除文件更快。](docs/ntfs-usb.svg)
+
 外接 WD Elements 1 TB 机械硬盘，USB 2.0 连接，空 NTFS 分区：
 
 | 工作负载 | LocalNFS | FUSE-T |
