@@ -13,7 +13,7 @@ NFS 服务端和文件系统抽象层是独立的 Rust crate，采用宽松许�
 - **不装内核扩展、不用 FUSE、不改 SIP。** 通过 `mount_nfs` 以 `proto=ticotsord` 挂载私有 0700 套接字。AUTH_SYS 只接受挂载用户和 root。
 - **隔离与沙箱。** 每个 NTFS 卷由独立的工作进程解析。该进程在读取引导扇区之前就从 root 降为 `nobody` 并进入 Darwin 沙箱。
 - **改名、覆盖和删除可从中断中恢复。** 多步命名空间操作先写入带校验和的意图记录。只读报告和离线的 `--recover-copy` 可在卷的副本上处理被中断的操作。
-- **小文件和元数据快。** 在 USB 机械硬盘上创建文件比 FUSE-T 快约 1.5 倍，在镜像上快 3.6 倍；列目录快 2.7 倍。见[性能](#性能)。
+- **USB 硬盘小文件实测。** 创建 500 个小文件，LocalNFS 用时 8.87 秒，FUSE-T 用时 13.0 秒。改名和删除文件时，FUSE-T 更快。见[性能](#性能)。
 - **持久化语义如实。** `fsync` 和 NFS `COMMIT` 的含义与 macOS 本地卷一致；`--durability full` 在每次确认前都清空硬盘缓存。
 - **兼容 FUSE-T 写过的卷。** 读取 FUSE-T 写下的 Darwin AppleDouble `._*` 文件，并把元数据迁入 NTFS 原生流；`rm -rf` 先删到 `._*` 时也不会丢失元数据。
 - **支持 Windows 8.1 及以后格式化的卷。** 保留"禁用 8.3 短文件名"的 `$Volume` 标志。拒绝写入休眠、未正常关闭或启用 BitLocker 的卷。
@@ -26,9 +26,9 @@ LocalNFS 1.0.0 提供 **Universal 2 通用包**，同一份程序和 NTFS 动态
 
 ## 性能
 
-同一台 Mac，交替运行，取中位数。FUSE-T 指 go-nfsv4 加 ntfs-3g。完整方法和原始数据见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
+两套方案都使用 NTFS-3G。LocalNFS 链接 `libntfs-3g`，FUSE-T 方案使用旧版应用包中的 `go-nfsv4` 和 `ntfs-3g`。测试在同一台 Mac 上交替运行，分别取中位数。测试方法和数据见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)。
 
-![USB 硬盘实测，LocalNFS 创建文件、创建并删除目录、查询属性和列目录更快，FUSE-T 搭配 ntfs-3g 改名和删除文件更快。](docs/ntfs-usb.svg)
+![USB 硬盘实测，LocalNFS 创建文件、创建并删除目录、查询属性和列目录更快，FUSE-T 改名和删除文件更快。](docs/ntfs-usb.svg)
 
 外接 WD Elements 1 TB 机械硬盘，USB 2.0 连接，空 NTFS 分区：
 
@@ -43,7 +43,7 @@ LocalNFS 1.0.0 提供 **Universal 2 通用包**，同一份程序和 NTFS 动态
 | 1 GiB 连续写入含 `fsync` | 22.4 MiB/s | 22.8 MiB/s |
 | 重新挂载后读取 | 22.8 MiB/s | 22.6 MiB/s |
 
-两个引擎的连续读写都受 USB 2.0 链路限制。NFS 要求命名空间修改在回复前进入稳定存储，所以 LocalNFS 每次改名或删除都会等一次落盘；FUSE-T 从不等。
+本次测试中，两套方案的连续读写都受 USB 2.0 链路限制。每次改名或删除文件时，LocalNFS 都会等待一次磁盘同步，此次测试的 FUSE-T 版本跳过了这一步。
 
 内置 SSD 上的 NTFS 镜像：
 

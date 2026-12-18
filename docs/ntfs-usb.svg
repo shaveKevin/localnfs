@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="470" viewBox="0 0 720 470" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="492" viewBox="0 0 720 492" role="img" aria-labelledby="title desc">
   <title id="title">NTFS file operations on a USB hard drive</title>
-  <desc id="desc">Median elapsed time over two runs per engine. LocalNFS was faster at creating files, making and removing directories, stat and listing. The older FUSE-T build with ntfs-3g was faster at renaming and deleting files. Each pair has its own scale.</desc>
+  <desc id="desc">Both setups used NTFS-3G on the same Mac and drive. Times are medians of two runs per setup. LocalNFS was faster at creating files, making and removing directories, stat and listing. The FUSE-T build from an older app bundle was faster at renaming and deleting files. Each pair has its own scale.</desc>
   <style>
     text { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #1f2328 }
     .title { font-size: 22px; font-weight: 650 }
@@ -20,13 +20,13 @@
       .rules { stroke: #30363d }
     }
   </style>
-  <rect class="paper" width="720" height="470"/>
+  <rect class="paper" width="720" height="492"/>
   <text class="title" x="16" y="32">NTFS file operations</text>
   <text class="note" x="704" y="31" text-anchor="end">WD Elements 1 TB · USB 2.0 · macOS 27.2.1</text>
   <rect class="local" x="16" y="56" width="21" height="10"/>
   <text class="legend" x="45" y="67">LocalNFS</text>
   <rect class="fuse" x="146" y="56" width="21" height="10"/>
-  <text class="legend" x="175" y="67">FUSE-T + ntfs-3g</text>
+  <text class="legend" x="175" y="67">FUSE-T</text>
   <text class="note" x="704" y="67" text-anchor="end">Median time · Lower is better</text>
   <path class="rules" d="M16 84.5H704 M16 142.5H704 M16 200.5H704 M16 258.5H704 M16 316.5H704 M16 374.5H704 M16 432.5H704"/>
 
@@ -68,5 +68,6 @@
   <text x="16" y="293">mkdir + rmdir × 50</text>
   <text x="16" y="351">stat 400 entries × 3</text>
   <text x="16" y="409">List 400 entries</text>
-  <text class="note" x="16" y="457">Two runs per engine · Each row has its own scale · FUSE-T from an older app bundle</text>
+  <text class="note" x="16" y="457">Both setups used NTFS-3G on the same Mac and drive. FUSE-T came from an older app bundle.</text>
+  <text class="note" x="16" y="478">Two runs per setup · Each row has its own scale</text>
 </svg>

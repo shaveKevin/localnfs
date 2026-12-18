@@ -34,7 +34,7 @@ The NFS server and the filesystem abstraction are independent, permissively lice
 - **No kernel extension, no FUSE, no SIP changes.** Mounts through `mount_nfs` with `proto=ticotsord` on a private 0700 socket. AUTH_SYS accepts only the mounting user and root.
 - **Isolated and sandboxed.** Each NTFS volume is parsed in a separate worker process that drops root to `nobody` and enters a Darwin sandbox before it reads the boot sector.
 - **Crash-recoverable renames, replacements and deletes.** Multi-step namespace changes write a checksummed intent record first. A read-only report and an offline `--recover-copy` resolve interrupted operations on a copy of the volume.
-- **Fast on small files and metadata.** About 1.5× faster than FUSE-T creating files on a USB hard disk, 3.6× faster on images, and 2.7× faster directory listings. See [Performance](#performance).
+- **Small files on USB.** In our hard drive test, LocalNFS created 500 files in 8.87 s and FUSE-T in 13.0 s. FUSE-T was faster at renaming and deleting files. See [Performance](#performance).
 - **Honest durability.** `fsync` and NFS `COMMIT` mean what they mean on a local macOS volume, and `--durability full` flushes the drive cache before every acknowledgment.
 - **FUSE-T interoperability.** Reads Darwin AppleDouble `._*` files written by FUSE-T and moves their metadata to native NTFS streams, including when `rm -rf` deletes a companion first.
 - **Windows 8.1+ volumes.** Preserves the `$Volume` flag that disables 8.3 short names. Refuses to write to hibernated, dirty or BitLocker volumes.
@@ -47,9 +47,9 @@ Real power loss, a Windows `chkdsk` round trip and mounting a physical drive on 
 
 ## Performance
 
-Same Mac, alternating runs, medians. FUSE-T means go-nfsv4 with ntfs-3g. Full method and raw data: [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (Chinese).
+Both setups used NTFS-3G. LocalNFS linked against `libntfs-3g`. The FUSE-T setup used `go-nfsv4` and `ntfs-3g` from an older app bundle. We alternated runs on the same Mac and report the median for each setup. See the [benchmark notes](docs/PERFORMANCE.md) (in Chinese).
 
-![On a USB hard drive, LocalNFS took less time to create files, manage directories, stat and list entries. FUSE-T with ntfs-3g took less time to rename and delete files.](docs/ntfs-usb.svg)
+![On a USB hard drive, LocalNFS took less time to create files, manage directories, stat and list entries. FUSE-T took less time to rename and delete files.](docs/ntfs-usb.svg)
 
 External WD Elements 1 TB hard disk on a USB 2.0 link, empty NTFS partition:
 
@@ -64,7 +64,7 @@ External WD Elements 1 TB hard disk on a USB 2.0 link, empty NTFS partition:
 | 1 GiB sequential write with `fsync` | 22.4 MiB/s | 22.8 MiB/s |
 | Read back after remount | 22.8 MiB/s | 22.6 MiB/s |
 
-Sequential throughput is limited by the USB 2.0 link for both engines. LocalNFS waits for the disk once per rename or delete, as NFS requires for namespace changes; FUSE-T never does.
+The USB 2.0 link limited sequential throughput for both setups. In this test, LocalNFS waited for a disk sync on each rename or delete. The FUSE-T build we tested skipped that wait.
 
 NTFS image on the internal SSD:
 
