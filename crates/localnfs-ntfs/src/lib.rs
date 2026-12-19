@@ -8,9 +8,12 @@
 //! See the crate README for ordering, ownership and power-loss limits.
 #[cfg(test)]
 mod crash;
+mod delete_log;
+mod delete_queue;
 #[cfg(test)]
 mod durability_tests;
 mod ffi;
+mod hot;
 mod names;
 mod volume;
 
@@ -125,6 +128,7 @@ impl From<io::Error> for MountError {
 }
 
 enum Job {
+    Remove(delete_queue::Request),
     Run(Box<dyn FnOnce(&mut Volume) + Send>),
     // Complete the drive cache flush that ordered syncs deferred.
     Flush,
@@ -137,6 +141,7 @@ pub struct NtfsVfs {
     caps: Capabilities,
     tx: Option<mpsc::Sender<Job>>,
     worker: Option<JoinHandle<()>>,
+    hot: hot::Hot,
 }
 
 impl NtfsVfs {
@@ -161,7 +166,30 @@ impl NtfsVfs {
         output: &Path,
         guard: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> Result<Vec<RecoveryOutcome>, MountError> {
-        volume::recovery::recover_copy(source, output, guard)
+        volume::recovery::recover_copy(source, None, false, output, guard)
+    }
+
+    /// Materialize verified direct-delete changes in a NEW private NTFS
+    /// image. The source and log are immutable. Like recover_copy_with_guard
+    /// this needs a trusted, exclusive destination directory. Keep the dirty
+    /// marker and require independent filesystem checks before any reuse.
+    pub fn recover_delete_copy_with_guard(
+        source: &Path,
+        log: &Path,
+        output: &Path,
+        guard: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), MountError> {
+        volume::recovery::recover_copy(source, Some(log), false, output, guard).map(|_| ())
+    }
+
+    /// As [Self::recover_delete_copy_with_guard], using only the on-volume
+    /// journal. Validated pages are written exclusively to a new copy.
+    pub fn recover_portable_copy_with_guard(
+        source: &Path,
+        output: &Path,
+        guard: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), MountError> {
+        volume::recovery::recover_copy(source, None, true, output, guard).map(|_| ())
     }
 
     /// Publish a new, owner-private directory of ordinary small files.
@@ -211,7 +239,8 @@ impl NtfsVfs {
             .iter()
             .map(|&(n, b)| (n.to_owned(), b.to_owned()))
             .collect();
-        Self::send(permit, move |v| v.publish(parent, &name, &files)).await
+        self.send(permit, true, move |v| v.publish(parent, &name, &files))
+            .await
     }
 
     /// Inspect outstanding namespace intents on an explicitly read-only mount.
@@ -236,14 +265,47 @@ impl NtfsVfs {
     /// Take ownership of an already verified file without re-opening its path.
     /// The caller must not keep aliases of the descriptor or modify the volume.
     pub fn mount_file(file: File, options: MountOptions) -> Result<Self, MountError> {
+        Self::mount_protected(file, options, None, false)
+    }
+
+    /// Use a private, persistent log for ordered direct deletes. The caller
+    /// must supply the same trusted file on every reopen of this volume.
+    /// Read-only recovery uses an O_RDONLY log and never repairs the source.
+    pub fn mount_with_delete_log(
+        file: File,
+        options: MountOptions,
+        log: File,
+    ) -> Result<Self, MountError> {
+        Self::mount_protected(file, options, Some(log), false)
+    }
+
+    /// Mirror direct deletion transactions on the managed volume. A fresh
+    /// stream is allocated for each writable session and removed on clean close.
+    pub fn mount_with_portable_log(
+        file: File,
+        options: MountOptions,
+        log: File,
+    ) -> Result<Self, MountError> {
+        Self::mount_protected(file, options, Some(log), true)
+    }
+
+    fn mount_protected(
+        file: File,
+        options: MountOptions,
+        log: Option<File>,
+        portable: bool,
+    ) -> Result<Self, MountError> {
         let (started, ready) = startup::sync_channel(1);
         let (tx, mut rx) = mpsc::channel(16);
         let unflushed = Arc::new(AtomicBool::new(false));
         let hint = unflushed.clone();
+        let hot = hot::Hot::default();
+        let snapshots = hot.clone();
         let worker = thread::Builder::new()
             .name("ntfs-io".into())
             .spawn(move || {
-                let mut volume = match Volume::mount(file, options) {
+                let opened = Volume::managed(file, options, log, portable);
+                let mut volume = match opened {
                     Ok(v) => v,
                     Err(e) => {
                         let _ = started.send(Err(e));
@@ -253,8 +315,15 @@ impl NtfsVfs {
                 if started.send(Ok((volume.root, volume.caps))).is_err() {
                     return;
                 }
-                while let Some(job) = rx.blocking_recv() {
+                let mut pending = None;
+                while let Some(job) = pending.take().or_else(|| rx.blocking_recv()) {
                     match job {
+                        Job::Remove(first) => {
+                            pending = delete_queue::run(first, &mut volume, &mut rx, &snapshots);
+                            if !volume.failed && volume.has_unflushed() {
+                                hint.store(true, Ordering::Release);
+                            }
+                        }
                         Job::Run(run) => {
                             run(&mut volume);
                             if !volume.failed && volume.has_unflushed() {
@@ -265,6 +334,7 @@ impl NtfsVfs {
                             // A failure marks the drive failed in the bridge;
                             // later requests then report it.
                             if !volume.failed && volume.flush_unflushed().is_err() {
+                                snapshots.disable();
                                 volume.failed = true;
                             }
                         }
@@ -289,6 +359,7 @@ impl NtfsVfs {
             caps,
             tx: Some(tx),
             worker: Some(worker),
+            hot,
         })
     }
 
@@ -336,14 +407,24 @@ impl NtfsVfs {
     }
 
     async fn send<T: Send + 'static>(
+        &self,
         permit: mpsc::Permit<'_, Job>,
+        changes: bool,
         operation: impl FnOnce(&mut Volume) -> VfsResult<T> + Send + 'static,
     ) -> VfsResult<T> {
         let (reply, result) = oneshot::channel();
         let queued = tracing::enabled!(target: "localnfs_perf", tracing::Level::TRACE)
             .then(std::time::Instant::now);
+        let hot = self.hot.clone();
+        if changes {
+            hot.begin();
+        }
         permit.send(Job::Run(Box::new(move |v| {
             if v.failed && !v.caps.read_only {
+                hot.disable();
+                if changes {
+                    hot.finish();
+                }
                 let _ = reply.send(Err(VfsError::Io(
                     "previous volume failure, close and inspect read-only".into(),
                 )));
@@ -365,16 +446,32 @@ impl NtfsVfs {
             if matches!(&result, Err(VfsError::Io(_))) {
                 v.failed = true;
             }
+            if v.failed {
+                hot.disable();
+            }
+            if changes {
+                hot.finish();
+            }
             let _ = reply.send(result);
         })));
         result.await.map_err(|_| VfsError::Stale)?
+    }
+
+    // Only for operations that cannot change visible metadata. All other
+    // jobs (including close, which can release a retained link) invalidate.
+    async fn observe<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Volume) -> VfsResult<T> + Send + 'static,
+    ) -> VfsResult<T> {
+        self.send(self.reserve().await?, false, move |v| operation(v))
+            .await
     }
 
     async fn call<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Volume) -> VfsResult<T> + Send + 'static,
     ) -> VfsResult<T> {
-        Self::send(self.reserve().await?, operation).await
+        self.send(self.reserve().await?, true, operation).await
     }
 
     async fn create(
@@ -384,14 +481,21 @@ impl NtfsVfs {
         dir: bool,
         mode: u32,
         target: &str,
+        birthtime: Option<Timestamp>,
     ) -> VfsResult<u64> {
         self.writable()?;
         volume::validate_mode(mode)?;
         destination(name)?;
         let name = name.to_owned();
         let target = target.to_owned();
-        self.call(move |v| v.create(parent, &name, dir, mode, &target))
-            .await
+        self.call(move |v| {
+            let id = v.create(parent, &name, dir, mode, &target, birthtime)?;
+            if !dir && target.is_empty() {
+                v.record_stage(parent, id, &name);
+            }
+            Ok(id)
+        })
+        .await
     }
 }
 
@@ -420,17 +524,13 @@ impl Vfs for NtfsVfs {
         self.caps
     }
     async fn statfs(&self) -> VfsResult<StatFs> {
-        self.call(|v| v.space()).await
+        self.observe(|v| v.space()).await
     }
     async fn getattr(&self, id: FileId) -> VfsResult<FileAttr> {
-        self.call(move |v| v.stat(id)).await
+        self.hot_stat(id).await.map(|r| r.0)
     }
     async fn getattr_with_birthtime(&self, id: FileId) -> VfsResult<(FileAttr, Option<Timestamp>)> {
-        self.call(move |v| {
-            let row = v.metadata(id, false, false)?;
-            Ok((row.attr, row.birthtime))
-        })
-        .await
+        self.hot_stat(id).await
     }
     fn validate_birthtime(&self, time: Timestamp) -> VfsResult<()> {
         volume::validate_birthtime(time)
@@ -453,10 +553,14 @@ impl Vfs for NtfsVfs {
             return Err(VfsError::InvalidArgument);
         }
         let ids = ids.to_vec();
-        self.call(move |v| {
+        // A READDIR attribute batch is read-only. The worker still
+        // disables all snapshots on a per-row I/O failure.
+        let hot = self.hot.clone();
+        self.send(self.reserve().await?, false, move |v| {
+            let ttl = hot.read_window_ns();
             let mut rows = Vec::with_capacity(ids.len());
             for id in ids {
-                let row = v.metadata(id, true, want_named);
+                let row = v.metadata_reads(ttl, |v| v.metadata(id, true, want_named));
                 if matches!(row, Err(VfsError::Io(_))) {
                     v.failed = true;
                 }
@@ -469,11 +573,12 @@ impl Vfs for NtfsVfs {
     async fn lookup(&self, parent: FileId, name: &str) -> VfsResult<FileId> {
         validate_name(name)?;
         let name = name.to_owned();
-        self.call(move |v| v.resolve(parent, &name).map(|pair| pair.0))
+        let hot = self.hot.clone();
+        self.observe(move |v| v.metadata_reads(hot.read_window_ns(), |v| v.lookup(parent, &name)))
             .await
     }
     async fn parent_of(&self, id: FileId) -> VfsResult<FileId> {
-        self.call(move |v| v.parent(id)).await
+        self.observe(move |v| v.parent(id)).await
     }
     async fn readdir(
         &self,
@@ -481,10 +586,10 @@ impl Vfs for NtfsVfs {
         cookie: u64,
         limit: usize,
     ) -> VfsResult<(Vec<DirEntry>, bool)> {
-        self.call(move |v| v.entries(id, cookie, limit)).await
+        self.observe(move |v| v.entries(id, cookie, limit)).await
     }
     async fn read(&self, id: FileId, offset: u64, count: u32) -> VfsResult<(Vec<u8>, bool)> {
-        self.call(move |v| v.read(id, offset, count)).await
+        self.observe(move |v| v.read(id, offset, count)).await
     }
     async fn write(&self, id: FileId, offset: u64, data: &[u8]) -> VfsResult<u32> {
         self.writable()?;
@@ -493,19 +598,40 @@ impl Vfs for NtfsVfs {
         }
         let permit = self.reserve().await?;
         let data = data.to_owned();
-        Self::send(permit, move |v| v.write(id, offset, &data)).await
+        self.send(permit, true, move |v| v.write(id, offset, &data))
+            .await
     }
     async fn create_file(&self, parent: FileId, name: &str, mode: u32) -> VfsResult<FileId> {
-        self.create(parent, name, false, mode, "").await
+        self.create_file_hint(parent, name, mode, None).await
+    }
+
+    async fn create_file_hint(
+        &self,
+        parent: FileId,
+        name: &str,
+        mode: u32,
+        birthtime: Option<Timestamp>,
+    ) -> VfsResult<FileId> {
+        self.create(parent, name, false, mode, "", birthtime).await
     }
     async fn create_dir(&self, parent: FileId, name: &str, mode: u32) -> VfsResult<FileId> {
-        self.create(parent, name, true, mode, "").await
+        self.create(parent, name, true, mode, "", None).await
     }
     async fn remove(&self, parent: FileId, name: &str) -> VfsResult<()> {
+        self.remove_scoped(parent, name).await.map(drop)
+    }
+    fn namespace_revision(&self) -> Option<u64> {
+        self.tx.as_ref().filter(|tx| !tx.is_closed())?;
+        self.hot.revision()
+    }
+    async fn remove_scoped(&self, parent: FileId, name: &str) -> VfsResult<RemoveScope> {
         self.writable()?;
         validate_name(name)?;
-        let name = name.to_owned();
-        self.call(move |v| v.remove(parent, &name)).await
+        let permit = self.reserve().await?;
+        let (request, reply) = delete_queue::Request::new(parent, name);
+        self.hot.begin();
+        permit.send(Job::Remove(request));
+        reply.await.map_err(|_| VfsError::Stale)?
     }
     async fn rename(&self, from: FileId, old: &str, to: FileId, new: &str) -> VfsResult<()> {
         self.writable()?;
@@ -522,24 +648,38 @@ impl Vfs for NtfsVfs {
         if write {
             self.writable()?;
         }
-        self.call(move |v| v.open(id, write)).await
+        // Opening changes only reference counts. Close may release a
+        // retained link, so it still takes the invalidating path.
+        let hot = self.hot.clone();
+        self.send(self.reserve().await?, false, move |v| {
+            let row = v.open(id, write)?;
+            hot.opened(row);
+            Ok(())
+        })
+        .await
     }
     async fn close(&self, id: FileId) -> VfsResult<()> {
-        self.call(move |v| v.close(id)).await
+        // Only a writable mount can have hidden links retained by unlink.
+        self.send(self.reserve().await?, !self.caps.read_only, move |v| {
+            v.close(id)
+        })
+        .await
     }
     async fn fsync(&self, id: FileId, _data_only: bool) -> VfsResult<()> {
-        self.call(move |v| v.sync_ordered(Some(id))).await
+        self.observe(move |v| v.sync_ordered(Some(id))).await
     }
     async fn sync_volume(&self) -> VfsResult<()> {
-        self.call(move |v| v.sync_ordered(None)).await
+        self.observe(move |v| v.sync_ordered(None)).await
     }
     async fn unmount(&self) -> VfsResult<()> {
         let (reply, result) = oneshot::channel();
-        self.reserve().await?.send(Job::Unmount(reply));
+        let permit = self.reserve().await?;
+        self.hot.disable();
+        permit.send(Job::Unmount(reply));
         result.await.map_err(|_| VfsError::Stale)?
     }
     async fn readlink(&self, id: FileId) -> VfsResult<String> {
-        self.call(move |v| v.readlink(id)).await
+        self.observe(move |v| v.readlink(id)).await
     }
     async fn symlink(&self, parent: FileId, name: &str, target: &str) -> VfsResult<FileId> {
         if target.is_empty() || target.contains('\0') {
@@ -548,7 +688,7 @@ impl Vfs for NtfsVfs {
         if target.len() > 4096 {
             return Err(VfsError::NameTooLong);
         }
-        self.create(parent, name, false, 0o777, target).await
+        self.create(parent, name, false, 0o777, target, None).await
     }
     async fn link(&self, id: FileId, parent: FileId, name: &str) -> VfsResult<()> {
         self.writable()?;
@@ -557,22 +697,20 @@ impl Vfs for NtfsVfs {
         self.call(move |v| v.link(id, parent, &name)).await
     }
     async fn listxattr(&self, id: FileId) -> VfsResult<Vec<String>> {
-        self.call(move |v| v.list(id)).await
+        self.hot_names(id).await
     }
     async fn has_named_streams(&self, id: FileId) -> VfsResult<bool> {
-        self.call(move |v| v.has_named_streams(id)).await
+        self.observe(move |v| v.has_named_streams(id)).await
     }
     async fn has_xattrs(&self, id: FileId) -> VfsResult<bool> {
-        self.call(move |v| v.has_xattrs(id)).await
+        self.hot_has(id).await
     }
     async fn getxattr(&self, id: FileId, name: &str) -> VfsResult<Vec<u8>> {
         let name = stream(name)?;
-        self.call(move |v| v.get(id, name)).await
+        self.observe(move |v| v.get(id, name)).await
     }
     async fn xattr_size(&self, id: FileId, name: &str) -> VfsResult<u64> {
-        let name = stream(name)?;
-        self.call(move |v| v.read_stream(id, name, 0, 0).map(|(_, size)| size))
-            .await
+        self.hot_size(id, name).await
     }
     async fn readxattr(
         &self,
@@ -582,7 +720,7 @@ impl Vfs for NtfsVfs {
         count: u32,
     ) -> VfsResult<(Vec<u8>, bool)> {
         let name = stream(name)?;
-        self.call(move |v| {
+        self.observe(move |v| {
             let (data, size) = v.read_stream(id, name, offset, count)?;
             let eof = size.saturating_sub(offset) == data.len() as u64;
             Ok((data, eof))
@@ -597,7 +735,7 @@ impl Vfs for NtfsVfs {
         let name = stream(name)?;
         let permit = self.reserve().await?;
         let data = data.to_owned();
-        Self::send(permit, move |v| {
+        self.send(permit, true, move |v| {
             v.patch_stream(id, name, offset, Some(&data))
         })
         .await
@@ -619,7 +757,8 @@ impl Vfs for NtfsVfs {
         let name = stream(name)?;
         let permit = self.reserve().await?;
         let value = value.to_owned();
-        Self::send(permit, move |v| v.set(id, name, Some(&value))).await
+        self.send(permit, true, move |v| v.set(id, name, Some(&value)))
+            .await
     }
     async fn removexattr(&self, id: FileId, name: &str) -> VfsResult<()> {
         self.writable()?;

@@ -9,6 +9,7 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+mod archive;
 mod codec;
 mod convert;
 mod namespace;
@@ -18,7 +19,7 @@ const MAX_TRANSFERS: usize = 4096;
 const MAX_DIRS: usize = 1024;
 const MAX_PAGES: usize = 512;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Path {
     dir: FileId,
     name: Arc<str>,
@@ -69,6 +70,7 @@ struct Index {
     recent: HashMap<FileId, (Path, bool)>,
     previous: HashMap<FileId, (Path, bool)>,
     candidates: HashMap<FileId, bool>,
+    staged: HashMap<FileId, Path>,
 }
 
 pub(crate) struct Legacy<F> {

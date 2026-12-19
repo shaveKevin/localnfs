@@ -24,6 +24,7 @@ tar -xzf "$archive" -C "$work"
 cd "$work/ntfs-3g-2026.9.28"
 cp "$source_dir/config.h" .
 /usr/bin/patch -F 0 -p1 < "$source_dir/darwin-runlist.patch"
+/usr/bin/patch -F 0 -p1 < "$source_dir/localnfs-delete.patch"
 mkdir -p out/{bin,lib}
 # Ask the linker to sign the Intel slice too. Only arm64 defaults to signing.
 cc=(xcrun --sdk macosx clang -arch arm64 -arch x86_64 -mmacosx-version-min=13.0

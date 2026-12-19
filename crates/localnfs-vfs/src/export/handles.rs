@@ -1,11 +1,14 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 // Backend IDs are opaque u64s (including NTFS sequence numbers). Escape real
 // IDs in the synthetic range too, so even a future collision can never make
 // an old handle refer to an unrelated backend file.
 const FIRST_INDIRECT: FileId = 0xffff_ffff_0000_0000;
-const MAX_HANDLES: usize = 8192;
+// CLOSE only releases an OPEN stateid. Clients can keep a filehandle
+// until the object disappears. Bound admission instead of evicting a live
+// identity. Each bounded component string is shared by both indexes.
+const MAX_IDENTITIES: usize = 524_288;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Object {
@@ -24,8 +27,7 @@ impl Object {
 }
 
 struct Record {
-    object: Object,
-    age: u64,
+    object: Arc<Object>,
     opens: usize,
     // PUTFH checks GETATTR even before CLOSE. Keep only metadata for
     // displaced open streams, never a route back to the reused name.
@@ -40,69 +42,56 @@ impl Record {
 
 pub(super) struct Handles {
     next: FileId,
-    clock: u64,
+    limit: usize,
     // Keep one owner's attributes adjacent for reconciling a listing without
     // scanning handles from unrelated files on every GETATTR(named_attr).
-    ids: BTreeMap<Object, FileId>,
+    ids: BTreeMap<Arc<Object>, FileId>,
     records: HashMap<FileId, Record>,
-    idle: BTreeSet<(u64, FileId)>,
 }
 
 impl Default for Handles {
     fn default() -> Self {
         Self {
             next: FIRST_INDIRECT,
-            clock: 0,
+            limit: MAX_IDENTITIES,
             ids: BTreeMap::new(),
             records: HashMap::new(),
-            idle: BTreeSet::new(),
         }
     }
 }
 
 impl Handles {
-    fn touch(&mut self, id: FileId) -> VfsResult<&mut Record> {
+    fn live(&mut self, id: FileId) -> VfsResult<&mut Record> {
         let record = self.records.get_mut(&id).ok_or(VfsError::Stale)?;
         if record.retired().is_some() {
             return Err(VfsError::Stale);
-        }
-        self.clock = self.clock.wrapping_add(1);
-        self.idle.remove(&(record.age, id));
-        record.age = self.clock;
-        if record.opens == 0 {
-            self.idle.insert((record.age, id));
         }
         Ok(record)
     }
 
     fn intern(&mut self, root: FileId, object: Object) -> VfsResult<FileId> {
         if let Some(&id) = self.ids.get(&object) {
-            self.touch(id)?;
             return Ok(id);
         }
-        if self.records.len() >= MAX_HANDLES {
-            let (_, victim) = self.idle.pop_first().ok_or(VfsError::Busy)?;
-            let record = self.records.remove(&victim).unwrap();
-            self.ids.remove(&record.object);
+        if self.records.len() >= self.limit {
+            return Err(VfsError::Busy);
         }
-        // Never recycle an evicted or deleted ID.
+        // Never recycle a deleted ID.
         if self.next == root {
             self.next = self.next.checked_add(1).ok_or(VfsError::NoSpace)?;
         }
         let id = self.next;
         self.next = id.checked_add(1).ok_or(VfsError::NoSpace)?;
-        self.clock = self.clock.wrapping_add(1);
+        let object = Arc::new(object);
         self.ids.insert(object.clone(), id);
         self.records.insert(
             id,
             Record {
                 object,
-                age: self.clock,
                 opens: 0,
                 open_attr: None,
             },
         );
-        self.idle.insert((self.clock, id));
         Ok(id)
     }
 
@@ -112,9 +101,24 @@ impl Handles {
             if let Some(attr) = &mut record.open_attr {
                 attr.nlink = 0;
             } else {
-                self.idle.remove(&(record.age, id));
                 self.records.remove(&id);
             }
+        }
+    }
+
+    // Only called after the backend confirms a last-link unlink. Aliases,
+    // retained links and failed or ambiguous mutations keep their identities.
+    pub(super) fn forget_owner(&mut self, owner: FileId) {
+        if self.ids.is_empty() {
+            return;
+        }
+        self.forget(&Object::Dir(owner));
+        if owner >= FIRST_INDIRECT {
+            self.forget(&Object::Real(owner));
+        }
+        let keys: Vec<_> = self.attrs(owner).cloned().collect();
+        for key in keys {
+            self.forget(&key);
         }
     }
 
@@ -122,6 +126,7 @@ impl Handles {
         debug_assert_ne!(source, &target);
         self.forget(&target);
         if let Some(id) = self.ids.remove(source) {
+            let target = Arc::new(target);
             self.records.get_mut(&id).unwrap().object = target.clone();
             self.ids.insert(target, id);
         }
@@ -129,8 +134,8 @@ impl Handles {
 
     fn attrs(&self, owner: FileId) -> impl Iterator<Item = &Object> {
         self.ids
-            .range(Object::Attr(owner, String::new())..)
-            .map(|(key, _)| key)
+            .range::<Object, _>(Object::Attr(owner, String::new())..)
+            .map(|(key, _)| key.as_ref())
             .take_while(move |key| matches!(key, Object::Attr(id, _) if *id == owner))
     }
 
@@ -155,11 +160,9 @@ impl Handles {
 
     pub(super) fn open_attr(&mut self, attr: FileAttr) -> VfsResult<()> {
         let id = attr.id;
-        let record = self.touch(id)?;
+        let record = self.live(id)?;
         record.opens = record.opens.checked_add(1).ok_or(VfsError::Busy)?;
         record.open_attr = Some(Box::new(attr));
-        let age = record.age;
-        self.idle.remove(&(age, id));
         Ok(())
     }
 
@@ -184,7 +187,14 @@ impl<F: Vfs> ExportFs<F> {
 
     pub(super) fn object(&self, id: FileId) -> VfsResult<Object> {
         if self.indirect(id) {
-            Ok(self.handles.lock().unwrap().touch(id)?.object.clone())
+            Ok(self
+                .handles
+                .lock()
+                .unwrap()
+                .live(id)?
+                .object
+                .as_ref()
+                .clone())
         } else {
             Ok(Object::Real(id))
         }
@@ -216,10 +226,8 @@ impl<F: Vfs> ExportFs<F> {
         if self.indirect(id) {
             let mut table = self.handles.lock().unwrap();
             let record = table.records.get_mut(&id).ok_or(VfsError::Stale)?;
-            let age = record.age;
             if open {
                 record.opens = record.opens.checked_add(1).ok_or(VfsError::Busy)?;
-                table.idle.remove(&(age, id));
             } else {
                 record.opens = record
                     .opens
@@ -230,7 +238,6 @@ impl<F: Vfs> ExportFs<F> {
                         table.records.remove(&id);
                     } else {
                         record.open_attr = None;
-                        table.idle.insert((age, id));
                     }
                 }
             }
@@ -244,19 +251,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounded_handles_evict_idle_entries_and_never_reissue_ids() -> VfsResult<()> {
+    fn closed_handles_survive_unrelated_copies_until_last_unlink() -> VfsResult<()> {
         let fs = ExportFs::new(Arc::new(MemFs::new()), false, false, Duration::ZERO);
-        let pinned = fs.handle(Object::Dir(1))?;
-        fs.pin(pinned, true)?;
-        let idle = fs.handle(Object::Dir(2))?;
-        for owner in 3..=(MAX_HANDLES as u64 + 1) {
+        let directory = fs.handle(Object::Dir(1))?;
+        let stream = Object::Attr(1, "com.example.tag".into());
+        let id = fs.handle(stream.clone())?;
+        fs.pin(id, true)?;
+        fs.pin(id, false)?;
+        for owner in 2..=20_177 {
             fs.handle(Object::Dir(owner))?;
+            fs.handle(Object::Attr(owner, "com.example.tag".into()))?;
         }
-        assert_eq!(fs.handles.lock().unwrap().records.len(), MAX_HANDLES);
-        assert_eq!(fs.object(idle), Err(VfsError::Stale));
-        assert_ne!(fs.handle(Object::Dir(2))?, idle);
-        assert_eq!(fs.object(pinned)?, Object::Dir(1));
-        fs.pin(pinned, false)?;
+        assert_eq!(fs.object(directory)?, Object::Dir(1));
+        assert_eq!(fs.object(id)?, stream);
+        assert_eq!(fs.handle(stream.clone())?, id);
+        fs.handles.lock().unwrap().forget_owner(1);
+        assert_eq!(fs.object(directory), Err(VfsError::Stale));
+        assert_eq!(fs.object(id), Err(VfsError::Stale));
+        assert_ne!(fs.handle(stream)?, id);
+        Ok(())
+    }
+
+    #[test]
+    fn full_table_refuses_new_names_without_breaking_issued_handles() -> VfsResult<()> {
+        let mut table = Handles {
+            limit: 2,
+            ..Handles::default()
+        };
+        let first = table.intern(1, Object::Dir(2))?;
+        let second = table.intern(1, Object::Dir(3))?;
+        assert_eq!(table.intern(1, Object::Dir(4)), Err(VfsError::Busy));
+        assert_eq!(table.intern(1, Object::Dir(2))?, first);
+        table.forget_owner(2);
+        assert_ne!(table.intern(1, Object::Dir(4))?, first);
+        assert_eq!(table.intern(1, Object::Dir(3))?, second);
         Ok(())
     }
 

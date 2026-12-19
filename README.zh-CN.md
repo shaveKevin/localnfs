@@ -12,7 +12,7 @@ NFS 服务端和文件系统抽象层是独立的 Rust crate，采用宽松许�
 
 - **不装内核扩展、不用 FUSE、不改 SIP。** 通过 `mount_nfs` 以 `proto=ticotsord` 挂载私有 0700 套接字。AUTH_SYS 只接受挂载用户和 root。
 - **隔离与沙箱。** 每个 NTFS 卷由独立的工作进程解析。该进程在读取引导扇区之前就从 root 降为 `nobody` 并进入 Darwin 沙箱。
-- **改名、覆盖和删除可从中断中恢复。** 多步命名空间操作先写入带校验和的意图记录。只读报告和离线的 `--recover-copy` 可在卷的副本上处理被中断的操作。
+- **提供有记录的多步操作恢复工具。** 多步命名空间操作先写入带校验和的意图记录。只读报告和离线的 `--recover-copy` 可在卷的副本上处理被中断的操作。
 - **USB 硬盘小文件实测。** 创建 500 个小文件，LocalNFS 用时 8.87 秒，FUSE-T 用时 13.0 秒。改名和删除文件时，FUSE-T 更快。见[性能](#性能)。
 - **持久化语义如实。** `fsync` 和 NFS `COMMIT` 的含义与 macOS 本地卷一致；`--durability full` 在每次确认前都清空硬盘缓存。
 - **兼容 FUSE-T 写过的卷。** 读取 FUSE-T 写下的 Darwin AppleDouble `._*` 文件，并把元数据迁入 NTFS 原生流；`rm -rf` 先删到 `._*` 时也不会丢失元数据。
@@ -148,7 +148,7 @@ sudo localnfs --device /dev/disk4s2 --mount /Volumes/MyDisk \
 | `--read-only` | 在导出层和 NTFS 层都拒绝写入 |
 | `--uid UID --gid GID` | 挂载后文件的所有者 |
 | `--durability ordered\|full` | 同步强度，见[持久化](#持久化) |
-| `--no-appledouble` | 隐藏并拒绝 `._*` 文件，保留命名属性 |
+| `--no-appledouble` | 隐藏并拒绝普通 `._*` 文件，保留命名属性，兼容 macOS ditto 的 ZIP 临时元数据 |
 | `--nobrowse` | 不在访达侧栏显示 |
 | `--json` | 在标准输出逐行输出 JSON 事件（`ready`、`error`、`stopped`） |
 | `--rsize` / `--wsize` | NFS 传输块大小，4 KiB 到 1 MiB，默认 512 KiB |
@@ -157,10 +157,18 @@ sudo localnfs --device /dev/disk4s2 --mount /Volumes/MyDisk \
 
 默认的 `--durability ordered`：`fsync`、`COMMIT` 和命名空间修改，都要等之前的写入按顺序交给设备之后才回复。后台在 0.5 秒内清空一次硬盘缓存，卸载时一定清空。这与 macOS 本地卷上 `fsync(2)` 的语义一致：突然断电可能丢失最后半秒内已确认的修改。
 
-多步改名、覆盖和删除的各个步骤，在块设备上用硬盘缓存屏障保证先后顺序。两类常见操作跳过意图记录，只做一次有序同步：
+多步改名、覆盖和删除的各个步骤，在块设备上用硬盘缓存屏障保证先后顺序。默认模式下有两类操作会跳过意图记录。
 
-- 删除未打开、只有一个名称的文件，或删除空目录：中断后对象要么还在，要么已删除；
-- 把只有一个名称的普通文件改到一个不存在的名字：中断后文件可能在旧名、新名或同时在两个名字下，内容不受影响。
+- 直接删除未打开、只有一个名称的普通文件，或删除空目录。
+- 把只有一个名称的普通文件改到空闲名称时，先建新名，再移除旧名。
+
+单独的直接删除等待一次有序同步。底层可让同目录中已排队的最多十六个合格普通文件共用一次完整刷新，再回复成功。顺序到达的 NFS 请求仍逐项同步。两种同步模式都无法保证正在进行的 NTFS 索引更新具有原子性。部分扇区写入后突然断电，未删除的文件也可能无法按路径读取。引擎拒绝在检测到脏标记或损坏时继续写入。详见 [Build 20 故障测试](docs/PERFORMANCE-DELETE-BUILD20.md)。
+
+Build 23 仍在测试。默认有序模式读写挂载设备时，需要本机私有日志，并在 NTFS 根目录新建 16 MiB 的命名数据流 `LocalNFS.Delete.v23`。遇到同名流会停止，绝不覆盖。直接删除要等两处日志都刷盘并回读成功，随后可合并同一扇区的多次修改。正常退出前核对分配位置，再清理随盘日志。两份日志都可能包含文件名和小文件内容。
+
+遇到 `DELETE_RECOVERY` 请保留日志，用新版引擎只读挂载，将文件复制到另一块盘。没有待处理的本机日志时，引擎可以从脏卷读取并验证随盘日志，即便换了用户也只在内存中恢复。对离线分区镜像，可用 `localnfs --image damaged.img --recover-portable recovered.img` 在私有目录中生成新副本。校验和不能证明数据来源。根目录或日志损坏可能导致无法恢复。普通 NTFS 驱动无法重放这份日志，本轮断电模拟仍有原卷无法直接读取的情况。详见 [Build 23 测试报告](docs/PERFORMANCE-DELETE-BUILD23.md)。
+
+若已持有离线分区镜像和可信、匹配的私有日志，原用户可用 `localnfs --image damaged.img --recover-deletes host.wal recovered.img` 在私有目录中生成新副本。程序不修改原件。副本通过无日志目录遍历后才会以指定名称出现，仍带有脏标记，只用于只读救援。不要直接对物理设备使用此命令。
 
 `--durability full` 在每次确认前都清空硬盘缓存（`F_FULLFSYNC` 或 `DKIOCSYNCHRONIZE`），所有命名空间修改都走完整恢复流程。小文件负载会慢很多。
 
@@ -257,7 +265,7 @@ localnfs --image volume-copy.raw --read-only --no-mount --recovery-dir "$session
 - 私有 Unix 套接字只供一次挂载使用。同一服务和可确认的同一对端重连后，120 秒内可以重放完全一致的修改请求的回复。服务重启不会恢复这个缓存。
 - NTFS 和 MemFs 提供独立的创建时间，NTFS 的时间精度为 100 纳秒。
 - `--volname` 用于默认挂载目录和事件，不会改写磁盘卷标。`--mount` 优先，要求是空目录、归当前挂载用户所有、组和其他用户不可写。设备的挂载点限定为 `/Volumes` 的直接子目录。
-- 命名属性保存在 `LocalNFS.xattr.*` 数据流中，单项上限 16 MiB。根目录会隐藏 NTFS 保留项、回收站和 System Volume Information。macOS 解压带元数据的 ZIP 时可能临时创建 `__MACOSX/._*`，默认允许这类写入；`--no-appledouble` 会让这类解压失败。
+- 命名属性保存在 `LocalNFS.xattr.*` 数据流中，单项上限 16 MiB。根目录会隐藏 NTFS 保留项、回收站和 System Volume Information。开启 `--no-appledouble` 后，NTFS 挂载允许 macOS 的 ditto 在 `__MACOSX` 及其子目录暂存经过校验的 ZIP 元数据。直接创建 `._*` 的其他工具仍可能失败。
 - `--media-id` 绑定本次的 IOMedia 注册表 ID。宿主在打开前后交叉核对设备，Rust 后端接收原始描述符，不再按路径打开。
 
 ## 限制

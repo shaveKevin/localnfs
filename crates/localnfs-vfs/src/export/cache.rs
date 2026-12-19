@@ -194,6 +194,15 @@ pub(super) struct NamespaceChange<'a> {
     uncertain: bool,
 }
 
+impl NamespaceChange<'_> {
+    pub(super) fn removed(&mut self, scope: &RemoveScope) {
+        if matches!(scope, RemoveScope::Single { .. }) {
+            // A root-level unlink still invalidates source.parent below.
+            self.root = None;
+        }
+    }
+}
+
 impl Drop for NamespaceChange<'_> {
     fn drop(&mut self) {
         let mut cache = self.cache.lock().unwrap();

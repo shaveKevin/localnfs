@@ -146,6 +146,7 @@ def run():
                 "--nobrowse",
             ],
             stdout=sp.PIPE,
+            env=dict(os.environ, HOME=str(base)),
             bufsize=0,
         )
         mounted = False
@@ -165,6 +166,11 @@ def run():
                 f.write(payload)
                 f.flush()
                 os.fsync(f.fileno())
+            for i in range(70):
+                (mount / f"delete-{i}").write_bytes(payload[:2048])
+            for i in range(70):
+                (mount / f"delete-{i}").unlink()
+            require(not list(mount.glob("delete-*")), "incomplete block delete")
             require((mount / "block.bin").read_bytes() == payload, "readback mismatch")
         finally:
             if mounted:

@@ -165,10 +165,12 @@ unsafe extern "C" fn rn_decode_windows_symlink(
 }
 
 unsafe extern "C" {
+    pub fn rn_is_dirty(d: Drive) -> c_int;
     pub fn rn_mount(
         fd: c_int,
         ro: c_int,
         remove_hiber: c_int,
+        journal: *mut c_void,
         drive: *mut Drive,
         root: *mut u64,
         fsid: *mut u64,
@@ -184,6 +186,8 @@ unsafe extern "C" {
         hibernated: *mut c_int,
     ) -> c_int;
     pub fn rn_unmount(d: Drive, clean: c_int) -> c_int;
+    pub fn rn_remove_reads(d: Drive, begin: c_int);
+    pub fn rn_metadata_reads(d: Drive, ttl_ns: u64);
     pub fn rn_stats(d: Drive, out: *mut IoStats);
     pub fn rn_sync(d: Drive, id: u64, single: c_int, level: c_int) -> c_int;
     pub fn rn_unflushed(d: Drive) -> c_int;
@@ -192,7 +196,7 @@ unsafe extern "C" {
     pub fn rn_lookup(d: Drive, parent: u64, name: *const Name, out: *mut u64) -> c_int;
     pub fn rn_parent(d: Drive, id: u64, out: *mut u64) -> c_int;
     pub fn rn_scan(d: Drive, parent: u64, start: u64, visit: Visitor, ctx: *mut c_void) -> c_int;
-    pub fn rn_stat(d: Drive, id: u64, info: *mut Info, listing: c_int) -> c_int;
+    pub fn rn_stat(d: Drive, id: u64, info: *mut Info, listing: c_int, removing: c_int) -> c_int;
     pub fn rn_readlink(d: Drive, id: u64, target: *mut u16, cap: u32, len: *mut u32) -> c_int;
     pub fn rn_read(
         d: Drive,
@@ -228,12 +232,21 @@ unsafe extern "C" {
         mode: c_int,
         target: *const u16,
         len: c_int,
+        birthtime: i64,
         out: *mut u64,
     ) -> c_int;
     pub fn rn_check_empty(d: Drive, id: u64) -> c_int;
     pub fn rn_link(d: Drive, id: u64, parent: u64, name: *const Name) -> c_int;
-    pub fn rn_unlink(d: Drive, id: u64, parent: u64, name: *const Name) -> c_int;
+    pub fn rn_unlink(d: Drive, id: u64, parent: u64, name: *const Name, direct: c_int) -> c_int;
     pub fn rn_verify_link(d: Drive, id: u64, parent: u64, name: *const Name) -> c_int;
+    pub fn rn_portable_stream(
+        d: Drive,
+        root: u64,
+        name: *mut Name,
+        map: *mut u64,
+        initial: *const u8,
+    ) -> c_int;
+    pub fn rn_portable_barrier(fd: c_int) -> c_int;
     pub fn rn_create_intent(
         d: Drive,
         root: u64,

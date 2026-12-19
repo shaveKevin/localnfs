@@ -371,21 +371,39 @@ def metadata(exe, base):
             require(actual == value, ("metadata", key, path, len(actual)))
 
     archive = base / "metadata.zip"
+    nested = folder / "子目录"
+    nested.mkdir()
+    run("/usr/bin/xattr", "-wx", "com.purentfs.binary", attrs["com.purentfs.binary"].hex(), nested)
+    run("/bin/cp", "-p", src, nested / "数据.bin")
     run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", folder, archive)
-    names = ["ditto", "copy", "unpacked"]
+
+    def check_archive(target):
+        compare(target / src.name)
+        compare(target / nested.name / "数据.bin")
+        value = run("/usr/bin/xattr", "-px", "com.purentfs.binary", target / nested.name)
+        require(bytes.fromhex(value.decode()) == attrs["com.purentfs.binary"], "directory xattr")
+        require(not (target / "__MACOSX").exists(), "ZIP staging directory left behind")
+
+    names = ["ditto", "copy", "filtered", "unpacked"]
     with mounted(exe, base, image, "--no-appledouble") as (m, _):
         run("/usr/bin/ditto", "--rsrc", "--extattr", folder, m / "ditto")
         run("/bin/cp", "-pR", folder, m / "copy")
         for name in names[:2]:
             compare(m / name / src.name)
-    # ditto stages __MACOSX/._... during ZIP extraction. Strict sidecar
-    # filtering intentionally blocks those writes. Test the app default here.
+        target = m / "filtered"
+        target.mkdir()
+        os.listdir(target)
+        run("/usr/bin/ditto", "-x", "-k", archive, target)
+        check_archive(target)
     with mounted(exe, base, image) as (m, _):
+        # Inspect again without filtering: nothing should merely be hidden.
+        check_archive(m / "filtered")
         run("/usr/bin/ditto", "-x", "-k", archive, m / "unpacked")
-        for name in names:
-            compare(m / name / src.name)
+        check_archive(m / "unpacked")
+    note("zip-appledouble-filter-on-off-nested-cleanup")
     before = sha(image)
     with mounted(exe, base, image, "--no-appledouble", "--read-only") as (m, _):
+        check_archive(m / "filtered")
         for name in names:
             stored = m / name / src.name
             compare(stored)

@@ -79,9 +79,17 @@ impl<F: Vfs> ExportFs<F> {
         dir: FileId,
         name: &str,
         dest: Option<(FileId, &str)>,
-    ) -> VfsResult<()> {
-        self.writable_name(dir, name)?;
-        if let Some((parent, target)) = dest {
+    ) -> VfsResult<RemoveScope> {
+        // Only a rename destination or unlink may address a ZIP staging
+        // record. A hidden name is never allowed as the source of a move.
+        if dest.is_some() {
+            self.writable_name(dir, name)?;
+        }
+        let (parent, target) = dest.unwrap_or((dir, name));
+        let archive = self.no_appledouble && self.legacy.is_some() && Path::archive_name(target);
+        if archive {
+            validate_name(target)?;
+        } else {
             self.writable_name(parent, target)?;
         }
         let write = self.lock_legacy().await;
@@ -103,12 +111,14 @@ impl<F: Vfs> ExportFs<F> {
                 return self
                     .transaction(guard, async move {
                         match new {
+                            Some(new) if archive => ad.stage_archive(&old, new).await,
+                            None if archive => ad.unstage_archive(&old).await,
                             Some(new) => ad.renaming(&old, &new).await,
                             None => ad.removing(&old).await,
                         }
                     })
                     .await
-                    .map(|r| r.1);
+                    .map(|_| RemoveScope::MayTouchRoot);
             }
             ad.forget(self.cached_lookup(dir, name).await?);
             if let Some((parent, target)) = dest {
@@ -122,10 +132,22 @@ impl<F: Vfs> ExportFs<F> {
             read = Some(self.attr_lock.read().await);
         }
         let _locks = (read, write);
-        let _change = self.replacing(dir, name, dest).await;
+        let mut change = self.replacing(dir, name, dest).await;
         match dest {
-            Some((parent, target)) => self.inner.rename(dir, name, parent, target).await,
-            None => self.inner.remove(dir, name).await,
+            Some((parent, target)) => {
+                self.inner.rename(dir, name, parent, target).await?;
+                Ok(RemoveScope::MayTouchRoot)
+            }
+            None => {
+                let scope = self.inner.remove_scoped(dir, name).await?;
+                if let RemoveScope::Single { id, .. } = &scope {
+                    self.handles.lock().unwrap().forget_owner(*id);
+                }
+                if let Some(guard) = &mut change {
+                    guard.removed(&scope);
+                }
+                Ok(scope)
+            }
         }
     }
 

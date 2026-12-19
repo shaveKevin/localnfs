@@ -64,6 +64,7 @@ def build_library(work, vendor, asan_only):
     subprocess.run(["tar", "-xzf", "-"], input=data, cwd=work, check=True, timeout=30)
     source = work / VERSION
     fixes = (VENDOR / "source" / "darwin-runlist.patch").read_bytes()
+    fixes += (VENDOR / "source" / "localnfs-delete.patch").read_bytes()
     subprocess.run(
         ["/usr/bin/patch", "-F", "0", "-p1"],
         input=fixes,

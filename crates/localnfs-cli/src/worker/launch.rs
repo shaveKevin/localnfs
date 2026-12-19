@@ -15,6 +15,7 @@ use std::{
 pub(super) const CONTROL: RawFd = 3;
 pub(super) const SOURCE: RawFd = 4;
 pub(super) const LISTENER: RawFd = 5;
+pub(super) const JOURNAL: RawFd = 6;
 
 fn status(code: i32) -> io::Result<()> {
     if code == 0 {
@@ -51,6 +52,7 @@ pub(super) fn start(
     source: &File,
     listener: Option<RawFd>,
     diagnostics: Option<RawFd>,
+    journal: Option<&File>,
 ) -> io::Result<libc::pid_t> {
     let exe = std::env::current_exe()?;
     let strings = std::iter::once(exe.as_os_str())
@@ -88,8 +90,11 @@ pub(super) fn start(
             (CONTROL, channel),
             (SOURCE, source.as_raw_fd()),
             (LISTENER, listener.unwrap_or(devnull)),
-        ] {
-            let high = libc::fcntl(from, libc::F_DUPFD_CLOEXEC, LISTENER + 1);
+        ]
+        .into_iter()
+        .chain(journal.map(|log| (JOURNAL, log.as_raw_fd())))
+        {
+            let high = libc::fcntl(from, libc::F_DUPFD_CLOEXEC, JOURNAL + 1);
             if high < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -191,7 +196,7 @@ fn socket_role(fd: RawFd, family: i32, listener: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn check_inheritance(trace: bool, inspect: bool) -> io::Result<()> {
+fn check_inheritance(trace: bool, inspect: bool, journal: bool) -> io::Result<()> {
     // Lowering NOFILE does not close existing high descriptors. Check every
     // inherited descriptor in the fresh process before starting any threads.
     // SAFETY: proc_pidinfo writes at most the size of this initialized array.
@@ -205,10 +210,11 @@ fn check_inheritance(trace: bool, inspect: bool) -> io::Result<()> {
             std::mem::size_of_val(&fds) as i32,
         )
     };
-    if count != 6 * libc::PROC_PIDLISTFD_SIZE
-        || fds[..6]
+    let last = if journal { JOURNAL } else { LISTENER };
+    if count != (last + 1) * libc::PROC_PIDLISTFD_SIZE
+        || fds[..=last as usize]
             .iter()
-            .any(|f| !(0..=LISTENER).contains(&f.proc_fd))
+            .any(|f| !(0..=last).contains(&f.proc_fd))
     {
         return Err(io::Error::other("unexpected worker descriptor set"));
     }
@@ -235,7 +241,7 @@ fn check_inheritance(trace: bool, inspect: bool) -> io::Result<()> {
 
 pub(super) fn validate(config: &super::Config) -> io::Result<()> {
     use std::os::unix::fs::FileTypeExt;
-    check_inheritance(config.trace, config.kind == "inspect")?;
+    check_inheritance(config.trace, config.kind == "inspect", config.journal)?;
     socket_role(CONTROL, libc::AF_UNIX, false)?;
     if config.kind != "inspect" {
         socket_role(
@@ -260,6 +266,9 @@ pub(super) fn validate(config: &super::Config) -> io::Result<()> {
     }
     let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(SOURCE) });
     let kind = file.metadata()?.file_type();
+    if config.journal != kind.is_block_device() && (!config.options.read_only || config.journal) {
+        return Err(io::Error::other("unexpected device log role"));
+    }
     if !kind.is_file() && !kind.is_block_device() {
         return Err(io::Error::other("invalid worker source"));
     }

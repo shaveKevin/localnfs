@@ -170,11 +170,14 @@ async fn run(o: Options) -> Result<()> {
                 return worker::Worker::start(&o, file, None).await?.inspect().await;
             }
             if let Some(session) = &recovery {
+                let journal = worker::open_journal(&o, &file)?;
                 worker::confine_session(&session.dir)?;
-                let volume =
-                    tokio::task::spawn_blocking(move || NtfsVfs::mount_file(file, options))
-                        .await?
-                        .map_err(|e| Failure::new(e.code(), e.to_string()))?;
+                let volume = tokio::task::spawn_blocking(move || match journal {
+                    Some(log) => NtfsVfs::mount_with_portable_log(file, options, log),
+                    None => NtfsVfs::mount_file(file, options),
+                })
+                .await?
+                .map_err(|e| Failure::new(e.code(), e.to_string()))?;
                 return run_volume(&o, point, signals, volume, recovery).await;
             }
             let (ep, listener) = Endpoint::bind(&o, true, None).await?;

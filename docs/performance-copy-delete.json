@@ -1,0 +1,285 @@
+{
+  "sha256": {
+    "before": "a69a4b2a08bd12016bcbf40bd763ac79e7fa36e42bf1e7fad0bdc6d98a2f49e5",
+    "after": "cdab711097d20647b807a69bf04fa6545e4da8767ffeb2ed4883ce664dc2eb6e",
+    "PKG": "b5085778e63e0b26f1989cb7f1a6a281946c1749d063a275dab5ffd2ddc5637d",
+    "go-nfsv4": "e2444ea4c29ed499961bd72f374c88c73418a166c9084b26b5a0e12616834b64",
+    "ntfs-3g": "24a9e19f44100cf6ad5da350e69c470e32bc1c081ffceb8a67cd8dc99b490627"
+  },
+  "diagnostic": [
+    {
+      "engine": "old",
+      "round": 1,
+      "case": "physical_io",
+      "read_bytes": 36230656,
+      "write_bytes": 13742592,
+      "barriers": 1205,
+      "barrier_us": 648212,
+      "jobs": 9396
+    },
+    {
+      "engine": "new",
+      "round": 1,
+      "case": "physical_io",
+      "read_bytes": 35869184,
+      "write_bytes": 13736448,
+      "barriers": 1204,
+      "barrier_us": 726610,
+      "jobs": 9047
+    },
+    {
+      "engine": "new",
+      "round": 2,
+      "case": "physical_io",
+      "read_bytes": 36826624,
+      "write_bytes": 13732352,
+      "barriers": 1204,
+      "barrier_us": 617836,
+      "jobs": 9270
+    },
+    {
+      "engine": "old",
+      "round": 2,
+      "case": "physical_io",
+      "read_bytes": 36508160,
+      "write_bytes": 13732352,
+      "barriers": 1204,
+      "barrier_us": 581438,
+      "jobs": 9388
+    },
+    {
+      "engine": "old",
+      "round": 3,
+      "case": "physical_io",
+      "read_bytes": 35668480,
+      "write_bytes": 13742592,
+      "barriers": 1205,
+      "barrier_us": 780437,
+      "jobs": 9134
+    },
+    {
+      "engine": "new",
+      "round": 3,
+      "case": "physical_io",
+      "read_bytes": 34552320,
+      "write_bytes": 13742592,
+      "barriers": 1205,
+      "barrier_us": 396158,
+      "jobs": 8764
+    }
+  ],
+  "trials": {
+    "fast": [
+      {
+        "case": "verified",
+        "engine": "before",
+        "trial": 1,
+        "copy_s": 5.757179,
+        "errors": {},
+        "delete_s": 0.535074,
+        "detach_s": 0.137275
+      },
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 1,
+        "copy_s": 4.607419,
+        "errors": {},
+        "delete_s": 0.572054,
+        "detach_s": 0.130893
+      },
+      {
+        "case": "verified",
+        "engine": "FUSE-T",
+        "trial": 1,
+        "copy_s": 22.929426,
+        "errors": {},
+        "delete_s": 1.547169,
+        "detach_s": 0.024983
+      },
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 2,
+        "copy_s": 4.935588,
+        "errors": {},
+        "delete_s": 0.562211,
+        "detach_s": 0.126089
+      },
+      {
+        "case": "verified",
+        "engine": "FUSE-T",
+        "trial": 2,
+        "copy_s": 23.118527,
+        "errors": {},
+        "delete_s": 1.55274,
+        "detach_s": 0.025229
+      },
+      {
+        "case": "verified",
+        "engine": "before",
+        "trial": 2,
+        "copy_s": 6.236918,
+        "errors": {},
+        "delete_s": 0.575132,
+        "detach_s": 0.13161
+      },
+      {
+        "case": "verified",
+        "engine": "FUSE-T",
+        "trial": 3,
+        "copy_s": 23.403874,
+        "errors": {},
+        "delete_s": 1.552008,
+        "detach_s": 0.025276
+      },
+      {
+        "case": "verified",
+        "engine": "before",
+        "trial": 3,
+        "copy_s": 5.070828,
+        "errors": {},
+        "delete_s": 0.557325,
+        "detach_s": 0.130749
+      },
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 3,
+        "copy_s": 4.43799,
+        "errors": {},
+        "delete_s": 0.618351,
+        "detach_s": 0.130671
+      }
+    ],
+    "rich": [
+      {
+        "case": "verified",
+        "engine": "before",
+        "trial": 1,
+        "copy_s": 6.254981,
+        "errors": {},
+        "delete_s": 0.430202,
+        "detach_s": 0.15837
+      },
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 1,
+        "copy_s": 6.698979,
+        "errors": {},
+        "delete_s": 0.454674,
+        "detach_s": 0.155841
+      },
+      {
+        "case": "verified",
+        "engine": "FUSE-T",
+        "trial": 1,
+        "copy_s": 43.874047,
+        "errors": {},
+        "delete_s": 1.52008,
+        "detach_s": 0.025088
+      },
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 2,
+        "copy_s": 7.723929,
+        "errors": {},
+        "delete_s": 0.593238,
+        "detach_s": 0.156557
+      },
+      {
+        "case": "verified",
+        "engine": "FUSE-T",
+        "trial": 2,
+        "copy_s": 45.681549,
+        "errors": {},
+        "delete_s": 3.801844,
+        "detach_s": 0.025726
+      },
+      {
+        "case": "verified",
+        "engine": "before",
+        "trial": 2,
+        "copy_s": 17.634146,
+        "errors": {},
+        "delete_s": 0.663843,
+        "detach_s": 0.166492
+      },
+      {
+        "case": "verified",
+        "engine": "FUSE-T",
+        "trial": 3,
+        "copy_s": 47.071208,
+        "errors": {},
+        "delete_s": 2.186088,
+        "detach_s": 0.033461
+      },
+      {
+        "case": "verified",
+        "engine": "before",
+        "trial": 3,
+        "copy_s": 12.349338,
+        "errors": {},
+        "delete_s": 0.753414,
+        "detach_s": 0.174204
+      },
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 3,
+        "copy_s": 14.677137,
+        "errors": {},
+        "delete_s": 0.830396,
+        "detach_s": 0.163462
+      }
+    ]
+  },
+  "functional": {
+    "mixed": [
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 1,
+        "copy_s": 478.755681,
+        "errors": {},
+        "delete_s": 16.579386,
+        "detach_s": 0.485143
+      }
+    ],
+    "repeat": [
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 1,
+        "copy_s": 391.315681,
+        "errors": {},
+        "delete_s": 16.521909,
+        "detach_s": 0.678218
+      }
+    ],
+    "intel-live": [
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 1,
+        "copy_s": 80.845341,
+        "errors": {},
+        "delete_s": 3.650321,
+        "detach_s": 0.253156
+      }
+    ],
+    "pressure": [
+      {
+        "case": "verified",
+        "engine": "after",
+        "trial": 1,
+        "copy_s": 80.705536,
+        "errors": {},
+        "delete_s": 2.152169,
+        "detach_s": 0.244239
+      }
+    ]
+  }
+}

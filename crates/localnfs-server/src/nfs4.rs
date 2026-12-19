@@ -2,6 +2,7 @@
 //! access. Stateful and mutating compounds retain exclusive ordering across
 //! share checks, VFS operations, recovery checkpoints and lease expiry.
 mod attrs;
+mod continuation;
 mod directory;
 mod locks;
 mod open;
@@ -37,6 +38,7 @@ pub struct Nfs4State<F: Vfs> {
     pub fs: Arc<F>,
     state: Arc<RwLock<State>>,
     handles: Arc<FileHandles>,
+    continuations: std::sync::Mutex<continuation::Continuations>,
 }
 
 type Handle = [u8; 36];
@@ -187,7 +189,12 @@ impl<F: Vfs> Nfs4State<F> {
                 }
             });
         }
-        Self { fs, state, handles }
+        Self {
+            fs,
+            state,
+            handles,
+            continuations: Default::default(),
+        }
     }
 
     // Opaque, volume- and incarnation-scoped handles. A keyed tag prevents
@@ -576,10 +583,12 @@ impl<F: Vfs> Nfs4State<F> {
                 let attr = fh.attr(self).await?;
                 regular(attr.file_type)?;
                 state.io(&attr, id, READ)?;
-                let (data, eof) = if count == 0 || offset >= attr.size {
+                // Bound read-ahead allocations to the visible range of
+                // small files. The backend still decides EOF and short reads.
+                let count = count.min(attr.size.saturating_sub(offset) as usize);
+                let (data, eof) = if count == 0 {
                     (Vec::new(), offset >= attr.size)
                 } else {
-                    let count = count.min((u64::MAX - offset) as usize);
                     fs.read(attr.id, offset, count as u32).await?
                 };
                 if data.len() > count {

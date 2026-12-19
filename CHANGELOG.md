@@ -8,6 +8,12 @@ For 1.x, the public API covers the `localnfs` command line, its JSON events, the
 
 ## [1.0.0] - 2026-12-17
 
+### Universal 2 refresh (2026-12-19)
+
+- Improve small-file copies, directory enumeration during mutation, and AppleDouble handling.
+- Batch deletes, persist recovery records, and synchronize directory changes before reclaiming storage.
+- **Known limitation** — Interrupted directory writes can leave files unreadable to ordinary NTFS readers before recovery. Keep backups and eject safely. See the [fault tests](docs/PERFORMANCE-DELETE-BUILD24.md).
+
 First public release.
 
 ### Added

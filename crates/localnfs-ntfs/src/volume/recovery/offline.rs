@@ -383,6 +383,8 @@ impl Drop for Staging {
 
 pub(crate) fn recover_copy(
     source: &Path,
+    delete_log: Option<&Path>,
+    portable: bool,
     output: &Path,
     guard: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<Vec<RecoveryOutcome>, MountError> {
@@ -408,6 +410,29 @@ pub(crate) fn recover_copy(
         return Err(io::Error::last_os_error().into());
     }
     let mut input = VolumeLock(input);
+    let log = delete_log
+        .map(|path| -> io::Result<File> {
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file()
+                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.len() == 0
+                || meta.mode() & 0o077 != 0
+                || meta.nlink() != 1
+                || (meta.dev(), meta.ino()) == (opened.dev(), opened.ino())
+            {
+                return Err(io::Error::other("expected a private nonempty log file"));
+            }
+            let f = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .open(path)?;
+            let actual = f.metadata()?;
+            if (meta.dev(), meta.ino()) != (actual.dev(), actual.ino()) {
+                return Err(io::Error::other("journal identity changed"));
+            }
+            Ok(f)
+        })
+        .transpose()?;
     // Use the same resolved parent for every subsequent metadata check and
     // publication. A confined caller may disallow resolving /var or /tmp.
     let leaf = output
@@ -434,6 +459,93 @@ pub(crate) fn recover_copy(
         .check_identity()
         .map_err(|error| MountError("IO", format!("cannot verify staging identity: {error}")))?;
 
+    let outcomes = if portable || log.is_some() {
+        recover_deletes(&stage, log)?;
+        Vec::new()
+    } else {
+        recover_intents(&stage)?
+    };
+    stage
+        .check_identity()
+        .map_err(|error| MountError("IO", format!("cannot verify staging identity: {error}")))?;
+    // Atomic no-replace publication on the same filesystem. Drop removes only
+    // our staging name. A concurrent creator wins without being overwritten.
+    fs::hard_link(&stage.path, output).map_err(|error| {
+        let e = MountError::from(error);
+        MountError(
+            e.0,
+            format!("cannot publish verified recovery copy: {}", e.1),
+        )
+    })?;
+    Ok(outcomes)
+}
+
+// Never follow a symlink, repair the original, or publish a recovery
+// result based solely on host log checksums. Verify the dirty NTFS view
+// first, then verify the staged image again with no log attached.
+fn recover_deletes(stage: &Staging, log: Option<File>) -> Result<(), MountError> {
+    let options = MountOptions {
+        read_only: true,
+        ..Default::default()
+    };
+    let mut protected = match log {
+        Some(log) => Volume::with_log(stage.file.try_clone()?, options, log)?,
+        None => Volume::managed(stage.file.try_clone()?, options, None, false)?,
+    };
+    let root = protected.root;
+    let fsid = protected.caps.fsid;
+    if !protected
+        .intent_streams()
+        .map_err(recovery_error)?
+        .is_empty()
+    {
+        return Err(recovery_error(corrupt()));
+    }
+    protected.shutdown().map_err(recovery_error)?;
+    let handle = protected
+        ._journal
+        .take()
+        .ok_or_else(|| recovery_error(corrupt()))?;
+    drop(protected);
+    stage.check_identity()?;
+    handle.materialize(&stage.file)?;
+    let mut raw = Volume::mount(stage.file.try_clone()?, options)?;
+    if raw.root != root
+        || raw.caps.fsid != fsid
+        || !raw.intent_streams().map_err(recovery_error)?.is_empty()
+    {
+        return Err(recovery_error(corrupt()));
+    }
+    check_tree(&raw).map_err(recovery_error)?;
+    raw.shutdown().map_err(recovery_error)
+}
+
+fn check_tree(vol: &Volume) -> VfsResult<()> {
+    let mut todo = vec![vol.root];
+    let mut seen = HashSet::new();
+    let mut budget = MAX_SCANNED_ENTRIES;
+    while let Some(parent) = todo.pop() {
+        if !seen.insert(parent) {
+            return Err(corrupt());
+        }
+        let mut children = Vec::new();
+        vol.visit(parent, false, |_, id, _, dos| {
+            budget = budget.checked_sub(1).ok_or(VfsError::Unsupported)?;
+            if !dos {
+                children.push(id);
+            }
+            Ok(false)
+        })?;
+        for child in children {
+            if vol.stat(child)?.file_type == FileType::Directory {
+                todo.push(child);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn recover_intents(stage: &Staging) -> Result<Vec<RecoveryOutcome>, MountError> {
     let mut copy = Volume::mount_inner(stage.file.try_clone()?, MountOptions::default(), true)?;
     let streams = copy.intent_streams().map_err(recovery_error)?;
     if streams.is_empty() {
@@ -472,17 +584,5 @@ pub(crate) fn recover_copy(
         .verify_namespace(&plans, true)
         .map_err(recovery_error)?;
     verify.shutdown().map_err(recovery_error)?;
-    stage
-        .check_identity()
-        .map_err(|error| MountError("IO", format!("cannot verify staging identity: {error}")))?;
-    // Atomic no-replace publication on the same filesystem. Drop removes only
-    // our staging name. A concurrent creator wins without being overwritten.
-    fs::hard_link(&stage.path, output).map_err(|error| {
-        let e = MountError::from(error);
-        MountError(
-            e.0,
-            format!("cannot publish verified recovery copy: {}", e.1),
-        )
-    })?;
     Ok(plans.into_iter().map(|p| p.outcome).collect())
 }

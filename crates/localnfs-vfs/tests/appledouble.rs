@@ -679,3 +679,72 @@ async fn direct_range_mutations_share_named_handles_and_convert_only_for_a_chang
     assert_eq!(inner.getxattr(id, EXTRA).await?, b"aZc");
     Ok(())
 }
+
+#[tokio::test]
+async fn filtered_ditto_stage_only_allows_readback_and_cleanup() -> VfsResult<()> {
+    let inner = Arc::new(MemFs::new());
+    let fs = ExportFs::new(inner.clone(), true, false, Duration::from_secs(1))
+        .with_legacy_appledouble(true);
+    let root = fs.root_id();
+    let staging = fs.create_dir(root, "__MACOSX", 0o700).await?;
+    let dir = fs.create_dir(staging, "子目录", 0o700).await?;
+    let name = "._Résumé.txt__";
+    let temp = ".BC.T_abc123";
+    let id = fs.create_file(dir, temp, 0o600).await?;
+    fs.write(id, 0, ALL).await?;
+    assert!(fs.rename(dir, temp, dir, SIDE).await.is_err());
+    assert!(fs.rename(dir, temp, staging, name).await.is_err());
+    fs.rename(dir, temp, dir, name).await?;
+    assert_eq!(fs.lookup(dir, name).await?, id);
+    assert_eq!(fs.read(id, 0, 16384).await?.0, ALL);
+    assert!(fs.readdir(dir, 0, 8).await?.0.is_empty());
+    assert!(fs.create_file(dir, name, 0o600).await.is_err());
+    assert!(fs.create_file(dir, "Résumé.txt__", 0o600).await.is_err());
+    assert!(fs.write(id, 0, b"new").await.is_err());
+    assert!(fs.setattr(id, resize(0)).await.is_err());
+    assert!(fs.link(id, dir, "alias").await.is_err());
+    assert!(fs.rename(dir, name, root, "alias").await.is_err());
+    fs.remove(dir, name).await?;
+    assert_eq!(inner.lookup(dir, name).await, Err(VfsError::NotFound));
+    assert_eq!(fs.lookup(dir, name).await, Err(VfsError::NotFound));
+    fs.remove(staging, "子目录").await?;
+    fs.remove(root, "__MACOSX").await
+}
+
+#[tokio::test]
+async fn archive_filter_preserves_existing_files_and_rejects_impostors() -> VfsResult<()> {
+    let inner = Arc::new(MemFs::new());
+    let root = inner.root_id();
+    let dir = inner.create_dir(root, "__MACOSX", 0o700).await?;
+    let old = inner.create_file(dir, "._old__", 0o600).await?;
+    inner.write(old, 0, CUSTOM).await?;
+    let fs =
+        ExportFs::new(inner.clone(), true, false, Duration::ZERO).with_legacy_appledouble(true);
+    for (parent, source, target, data) in [
+        (root, ".BC.T_root", "._outside__", ALL),
+        (dir, ".BC.T_bad", "._broken__", &ALL[..100]),
+        (dir, ".BC.T_text", "._text__", b"ordinary file"),
+        (dir, "notes", "._notes__", ALL),
+        (dir, ".BC.T_old", "._old__", ALL),
+    ] {
+        let id = fs.create_file(parent, source, 0o600).await?;
+        fs.write(id, 0, data).await?;
+        assert!(fs.rename(parent, source, parent, target).await.is_err());
+        assert_eq!(fs.lookup(parent, source).await?, id);
+        assert_eq!(fs.lookup(parent, target).await, Err(VfsError::NotFound));
+        assert!(fs.remove(parent, target).await.is_err());
+    }
+    assert_eq!(inner.read(old, 0, 16384).await?.0, CUSTOM);
+    fs.rename(dir, ".BC.T_old", dir, "._fresh__").await?;
+    drop(fs);
+    let remount =
+        ExportFs::new(inner.clone(), true, false, Duration::ZERO).with_legacy_appledouble(true);
+    assert_eq!(
+        remount.lookup(dir, "._fresh__").await,
+        Err(VfsError::NotFound)
+    );
+    assert!(remount.remove(dir, "._fresh__").await.is_err());
+    let saved = inner.lookup(dir, "._fresh__").await?;
+    assert_eq!(inner.read(saved, 0, 16384).await?.0, ALL);
+    Ok(())
+}

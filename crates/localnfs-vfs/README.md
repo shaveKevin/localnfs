@@ -54,3 +54,18 @@ An in-flight conversion or paired rename keeps its export lock even if the reque
 Preserve the affected image and inspect a copy. Retry the same conversion for verified identical duplicates. If the two values differ, preserve both and resolve the difference before converting. For an interrupted rename, inspect both owner names and both companion identities before resolving an extra link. Never identify a disposable file by prefix alone.
 
 Run `cargo test -p localnfs-vfs` for fixture round trips, malformed input, aliases, stream and namespace conflicts, cancellation, fault injection and cache rotation. The test fixtures come from FUSE-T with the machine-specific provenance bytes replaced by deterministic test data.
+
+## ZIP extraction
+
+On an exclusive NTFS export with legacy support and filtering enabled, macOS
+`ditto` can rename a single-link regular `.BC.T_*` file to `._name__` in the
+same directory under `__MACOSX`. The export validates the Darwin v2 descriptor
+table and attribute layout before the rename and refuses to replace any existing
+target or attach to an existing owner. The archiver reads the temporary record
+by name, restores attributes on the destination, then removes the record.
+Directory listings still omit it. Only records staged by this export can be
+looked up or unlinked, with the original directory, spelling and file ID.
+Interrupted extractions may leave hidden records on disk. There is no automatic
+deletion on remount. The limit is 1,024 simultaneous records per export and
+128 directories to the staging ancestor. Direct raw creation, other archive
+layouts and FUSE callback exports receive no exception.

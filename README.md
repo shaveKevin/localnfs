@@ -33,7 +33,7 @@ The NFS server and the filesystem abstraction are independent, permissively lice
 
 - **No kernel extension, no FUSE, no SIP changes.** Mounts through `mount_nfs` with `proto=ticotsord` on a private 0700 socket. AUTH_SYS accepts only the mounting user and root.
 - **Isolated and sandboxed.** Each NTFS volume is parsed in a separate worker process that drops root to `nobody` and enters a Darwin sandbox before it reads the boot sector.
-- **Crash-recoverable renames, replacements and deletes.** Multi-step namespace changes write a checksummed intent record first. A read-only report and an offline `--recover-copy` resolve interrupted operations on a copy of the volume.
+- **Recovery tools for recorded namespace changes.** Multi-step namespace changes write a checksummed intent record first. A read-only report and an offline `--recover-copy` resolve interrupted operations on a copy of the volume.
 - **Small files on USB.** In our hard drive test, LocalNFS created 500 files in 8.87 s and FUSE-T in 13.0 s. FUSE-T was faster at renaming and deleting files. See [Performance](#performance).
 - **Honest durability.** `fsync` and NFS `COMMIT` mean what they mean on a local macOS volume, and `--durability full` flushes the drive cache before every acknowledgment.
 - **FUSE-T interoperability.** Reads Darwin AppleDouble `._*` files written by FUSE-T and moves their metadata to native NTFS streams, including when `rm -rf` deletes a companion first.
@@ -169,7 +169,7 @@ Run `localnfs --help` for the full list. The most common ones:
 | `--read-only` | Refuse writes in both the export and the NTFS layer |
 | `--uid UID --gid GID` | Owner of the mounted files |
 | `--durability ordered\|full` | Sync strength, see [Durability](#durability) |
-| `--no-appledouble` | Hide and refuse `._*` files, keep named attributes |
+| `--no-appledouble` | Hide and block raw `._*` files. Keep named attributes and [verified ditto ZIP staging](crates/localnfs-vfs/README.md#zip-extraction) |
 | `--nobrowse` | Keep the mount out of Finder's sidebar |
 | `--json` | JSON events on stdout (`ready`, `error`, `stopped`) |
 | `--rsize` / `--wsize` | NFS transfer size, 4 KiB to 1 MiB, default 512 KiB |
@@ -178,10 +178,23 @@ Run `localnfs --help` for the full list. The most common ones:
 
 `--durability ordered` (default) acknowledges `fsync`, `COMMIT` and namespace changes after the preceding writes have been handed to the device in order. A background flush empties the drive cache within 0.5 seconds, and unmount always flushes it. This matches `fsync(2)` on a local macOS volume: a sudden power loss can lose changes acknowledged in the last half second.
 
-The steps of a multi-step rename, replacement or delete are ordered with a drive cache barrier on block devices. Two common cases skip the intent record and use a single ordered sync:
+The steps of a multi-step rename, replacement or delete are ordered with a drive cache barrier on block devices. Ordered mode skips the intent record in two common cases.
 
-- deleting a closed, single-name file or an empty directory: after an interruption the object either still exists or is gone;
-- renaming a single-name regular file to a name that does not exist: after an interruption the file has the old name, the new name or both, with its contents intact.
+- A closed, single-name regular file or an empty directory can be deleted directly.
+- A single-name regular file can be renamed to a free name by linking the new name before removing the old one.
+
+A single direct deletion waits for an ordered sync. The backend can share a full flush across up to sixteen eligible, already queued file deletions in one directory. Sequential NFS requests still sync individually. Neither mode makes an in-progress NTFS index update atomic. Partial writes can leave unrelated files unreachable by path. The driver refuses writable mounts when it detects a dirty flag or invalid metadata. See the [Build 20 fault tests](docs/PERFORMANCE-DELETE-BUILD20.md).
+
+Build 23 is experimental. Ordered device mounts require a private host log and a fresh 16 MiB NTFS named stream on the root directory (`LocalNFS.Delete.v23`). Existing streams are never reused. Direct deletions wait for both logs to flush and pass readback. The worker combines changes to the same sectors until the next checkpoint. Clean shutdown removes the stream after verifying the allocation. Both logs may contain file names and resident data.
+
+If the engine reports `DELETE_RECOVERY`, preserve the logs and use a managed read-only mount to copy files elsewhere. With no pending host log, the engine can use a validated stream on a dirty volume even under a different account. It overlays changes in memory only. To export an offline partition image into a new file in a private directory, use `localnfs --image damaged.img --recover-portable recovered.img`. Checksums detect corruption but cannot authenticate a disk. A damaged root or journal can prevent recovery. Native NTFS readers cannot replay these records. Direct access to the original volume still failed in simulated power loss tests. See the [Build 23 test report](docs/PERFORMANCE-DELETE-BUILD23.md).
+
+For an offline partition image and a trusted, matching private journal, run
+`localnfs --image damaged.img --recover-deletes host.wal recovered.img` as
+the original unprivileged user. Use a private output directory and a new
+filename. The tool writes only to a separate copy and verifies the directory
+tree without the log before publishing. The copy stays dirty and is intended
+for read-only rescue. This does not repair the device or recover lost logs.
 
 `--durability full` flushes the drive cache (`F_FULLFSYNC` or `DKIOCSYNCHRONIZE`) before every acknowledgment and runs the full recovery protocol for every namespace change. It is much slower on small files.
 

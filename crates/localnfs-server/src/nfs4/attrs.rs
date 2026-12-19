@@ -85,7 +85,7 @@ fn write_time(w: &mut XdrWriter, t: Timestamp) {
     w.write_u32(t.nsecs);
 }
 
-fn matches_time(request: Option<SetTime>, actual: Timestamp) -> bool {
+pub(super) fn matches_time(request: Option<SetTime>, actual: Timestamp) -> bool {
     match request {
         // NTFS stores 100ns ticks. Finer client precision is rounded down.
         Some(SetTime::Exact(t)) => t.secs == actual.secs && t.nsecs / 100 == actual.nsecs / 100,
@@ -348,7 +348,7 @@ impl<F: Vfs> Nfs4State<F> {
                 22 => w.write_u64(stat.files_free),
                 23 => w.write_u64(stat.files),
                 27 => w.write_u64(caps.max_file_size),
-                29 => w.write_u32(255),
+                29 => w.write_u32(3 * 255), // MAXNAME is in UTF-8 bytes, not UTF-16 units.
                 30 | 31 => w.write_u64(MAX_IO as u64),
                 33 => w.write_u32(attr.mode & 0o7777),
                 34 => w.write_bool(true),

@@ -333,7 +333,7 @@ impl State {
         let file = match existing {
             Some(id) => id,
             None => {
-                fs.create_file(
+                fs.create_file_hint(
                     dir,
                     name,
                     attrs
@@ -344,6 +344,7 @@ impl State {
                         } else {
                             0o644
                         }),
+                    attrs.birthtime,
                 )
                 .await?
             }
@@ -361,7 +362,21 @@ impl State {
                 }
                 applied = VERIFIER_TIMES;
             } else if existing.is_none() {
-                let attr = fs.getattr(file).await?;
+                // Only skip SETATTR after reading back the new inode. Keep
+                // the requested bitmap and the ordinary fallback for other
+                // backends or an unrepresentable timestamp.
+                let mut attrs = attrs;
+                let attr = if let Some(time) = attrs.birthtime {
+                    let (attr, actual) = fs.getattr_with_birthtime(file).await?;
+                    if actual
+                        .is_some_and(|t| super::attrs::matches_time(Some(SetTime::Exact(time)), t))
+                    {
+                        attrs.birthtime = None;
+                    }
+                    attr
+                } else {
+                    fs.getattr(file).await?
+                };
                 if attr.id != file {
                     return Err(Error(NFS4ERR_SERVERFAULT));
                 }

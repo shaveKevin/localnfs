@@ -1,0 +1,34 @@
+--- a/libntfs-3g/dir.c
++++ b/libntfs-3g/dir.c
+@@ -1904 +1904 @@
+-int ntfs_delete(ntfs_volume *vol, const char *pathname,
++static int ntfs_delete_impl(ntfs_volume *vol, const char *pathname,
+@@ -1906 +1906 @@
+-		u8 name_len)
++		u8 name_len, BOOL local_delete)
+@@ -2165 +2165,10 @@
+-	ntfs_inode_update_times(dir_ni, NTFS_UPDATE_MCTIME);
++	/* LocalNFS: On a direct unlink the directory's authoritative
++	 * STANDARD_INFORMATION still gets new mtime/ctime. Do not dirty
++	 * the ancestor's index solely to refresh duplicate timestamps.
++	 * Preserve existing dirty flags, structural changes and root. */
++	if (local_delete && dir_ni->mft_no >= FILE_first_user &&
++			!NInoFileNameDirty(dir_ni)) {
++		ntfs_inode_update_times(dir_ni, NTFS_UPDATE_MCTIME);
++		NInoFileNameClearDirty(dir_ni);
++	} else
++		ntfs_inode_update_times(dir_ni, NTFS_UPDATE_MCTIME);
+@@ -2182,0 +2192,13 @@
++}
++
++int ntfs_delete(ntfs_volume *vol, const char *pathname,
++		ntfs_inode *ni, ntfs_inode *dir_ni, const ntfschar *name,
++		u8 name_len)
++{
++	return ntfs_delete_impl(vol, pathname, ni, dir_ni, name, name_len, FALSE);
++}
++
++int localnfs_delete_direct(ntfs_volume *vol, ntfs_inode *ni,
++		ntfs_inode *dir_ni, const ntfschar *name, u8 name_len)
++{
++	return ntfs_delete_impl(vol, NULL, ni, dir_ni, name, name_len, TRUE);

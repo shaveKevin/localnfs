@@ -1,0 +1,659 @@
+{
+  "labels": {
+    "candidate": "Build 19",
+    "new": "Build 20",
+    "latest": "Build 21",
+    "current": "Build 22",
+    "portable": "Build 23",
+    "ordered": "Build 24",
+    "fuse": "Fuse-T"
+  },
+  "time_unit": "seconds",
+  "verified": "round 0 only: all payloads and custom xattrs compared before deletion; all rounds check siblings and removal",
+  "device_order": [
+    "candidate",
+    "new",
+    "latest",
+    "current",
+    "portable",
+    "ordered",
+    "fuse"
+  ],
+  "device_io": "IOBlockStorageDriver Statistics deltas over removefile only, whole external device",
+  "device": {
+    "candidate": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 327680,
+          "Bytes (Write)": 29589504,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 20,
+          "Operations (Write)": 1806,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 2781546536,
+          "Total Time (Write)": 4853225826
+        },
+        "files": 320,
+        "copy": 14.3423,
+        "delete": 2.018,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 29163520,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1780,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 3915921976
+        },
+        "files": 320,
+        "copy": 14.5572,
+        "delete": 1.6493,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 29360128,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1792,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 4187416029
+        },
+        "files": 320,
+        "copy": 16.0851,
+        "delete": 1.8272,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 16384,
+          "Bytes (Write)": 97599488,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 1,
+          "Operations (Write)": 5957,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 12380333,
+          "Total Time (Write)": 15939270942
+        },
+        "files": 1000,
+        "copy": 53.0146,
+        "delete": 5.9235,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ],
+    "new": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 294912,
+          "Bytes (Write)": 29589504,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 18,
+          "Operations (Write)": 1806,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 1995835451,
+          "Total Time (Write)": 4241000892
+        },
+        "files": 320,
+        "copy": 14.1454,
+        "delete": 1.6252,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 29163520,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1780,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 4267785857
+        },
+        "files": 320,
+        "copy": 13.6496,
+        "delete": 1.7335,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 29360128,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1792,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 3880862036
+        },
+        "files": 320,
+        "copy": 15.5723,
+        "delete": 1.6767,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 97599488,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 5957,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 15503873476
+        },
+        "files": 1000,
+        "copy": 51.9345,
+        "delete": 5.9147,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ],
+    "latest": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 327680,
+          "Bytes (Write)": 29261824,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 20,
+          "Operations (Write)": 1786,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 2624301700,
+          "Total Time (Write)": 6794318277
+        },
+        "files": 320,
+        "copy": 14.5208,
+        "delete": 4.3486,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 28803072,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1758,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 6605117754
+        },
+        "files": 320,
+        "copy": 14.281,
+        "delete": 4.2327,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 28983296,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1769,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 6853269286
+        },
+        "files": 320,
+        "copy": 15.5175,
+        "delete": 4.274,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 96944128,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 5917,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 29183846925
+        },
+        "files": 1000,
+        "copy": 50.9676,
+        "delete": 14.1442,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ],
+    "current": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 262144,
+          "Bytes (Write)": 24756224,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 16,
+          "Operations (Write)": 1511,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 1968931535,
+          "Total Time (Write)": 6367557232
+        },
+        "files": 320,
+        "copy": 14.2844,
+        "delete": 4.4322,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 24723456,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1509,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 6286530615
+        },
+        "files": 320,
+        "copy": 14.5475,
+        "delete": 4.2812,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 24903680,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 1520,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 9247028356
+        },
+        "files": 320,
+        "copy": 16.1323,
+        "delete": 5.3032,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 278528,
+          "Bytes (Write)": 79822848,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 17,
+          "Operations (Write)": 4872,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 205562704,
+          "Total Time (Write)": 26341510934
+        },
+        "files": 1000,
+        "copy": 53.7263,
+        "delete": 15.5534,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ],
+    "portable": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 311296,
+          "Bytes (Write)": 14139392,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 19,
+          "Operations (Write)": 863,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 2437491326,
+          "Total Time (Write)": 2521425379
+        },
+        "files": 320,
+        "copy": 15.0159,
+        "delete": 3.5197,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 14188544,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 866,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 2656579843
+        },
+        "files": 320,
+        "copy": 14.2791,
+        "delete": 3.5362,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 14319616,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 874,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 2376431158
+        },
+        "files": 320,
+        "copy": 15.9848,
+        "delete": 3.345,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 1359872,
+          "Bytes (Write)": 40452096,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 83,
+          "Operations (Write)": 2469,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 641260641,
+          "Total Time (Write)": 6844672843
+        },
+        "files": 1000,
+        "copy": 52.6725,
+        "delete": 10.1571,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ],
+    "ordered": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 344064,
+          "Bytes (Write)": 14270464,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 21,
+          "Operations (Write)": 871,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 3150951828,
+          "Total Time (Write)": 2282937794
+        },
+        "files": 320,
+        "copy": 13.9279,
+        "delete": 3.4289,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 14401536,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 879,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 2291262032
+        },
+        "files": 320,
+        "copy": 14.5876,
+        "delete": 3.3467,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 14417920,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 880,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 2187981373
+        },
+        "files": 320,
+        "copy": 15.5988,
+        "delete": 3.2275,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 40648704,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 2481,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 6717155160
+        },
+        "files": 1000,
+        "copy": 50.4943,
+        "delete": 9.5653,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ],
+    "fuse": [
+      {
+        "round": 0,
+        "io": {
+          "Bytes (Read)": 81920,
+          "Bytes (Write)": 3653632,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 5,
+          "Operations (Write)": 223,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 231085415,
+          "Total Time (Write)": 147593545
+        },
+        "files": 320,
+        "copy": 20.3388,
+        "delete": 0.9526,
+        "bytes": 2606080,
+        "verified": true
+      },
+      {
+        "round": 1,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 835584,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 51,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 36576734
+        },
+        "files": 320,
+        "copy": 20.3614,
+        "delete": 0.9551,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 2,
+        "io": {
+          "Bytes (Read)": 0,
+          "Bytes (Write)": 1114112,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 0,
+          "Operations (Write)": 68,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 0,
+          "Total Time (Write)": 46067687
+        },
+        "files": 320,
+        "copy": 22.7026,
+        "delete": 0.9951,
+        "bytes": 2606080,
+        "verified": false
+      },
+      {
+        "round": 3,
+        "io": {
+          "Bytes (Read)": 13008896,
+          "Bytes (Write)": 2146304,
+          "Errors (Read)": 0,
+          "Errors (Write)": 0,
+          "Operations (Read)": 794,
+          "Operations (Write)": 131,
+          "Retries (Read)": 0,
+          "Retries (Write)": 0,
+          "Total Time (Read)": 7761796278,
+          "Total Time (Write)": 110751998
+        },
+        "files": 1000,
+        "copy": 73.3416,
+        "delete": 12.5014,
+        "bytes": 1024000,
+        "verified": false
+      }
+    ]
+  },
+  "sha256": {
+    "new/LocalNFS-20": "977ed040db0969c544b1cee990c99b7024415b27db17247e01b4856339ef29d1",
+    "new/lib/libntfs-3g.91.dylib": "05babe2a80bd99aebc342dfb6de90c4bfb7676f8057918f44510ed4c972a3a6f",
+    "latest/LocalNFS-21": "e1ef74db655fb1b94c79417f4c69eadc64471a32798334e750330236d4f032e6",
+    "latest/lib/libntfs-3g.91.dylib": "206830e7c46ffdabb80ff61e787018217eda7c8659b80407139a919a19951712",
+    "current/LocalNFS-22": "9afd62e41474c93971b0f8db8b2aa222d205e2e7c64878232a4cf5733f94ad7b",
+    "current/lib/libntfs-3g.91.dylib": "a51019ad6ecf87c784b8df359f285b3aebbe3a07223c518b8f734b319435f041",
+    "portable/LocalNFS-23": "9ea125fa718cce784d0141e66c6de4474f74ccebf4de453f7bbea98beb10eac3",
+    "portable/lib/libntfs-3g.91.dylib": "51162e271ac23c52b4c2421d7efe12a10f78c6dce6ae0540eefa94b2fb0ff2c3",
+    "ordered/LocalNFS-24": "ed16761ed3f805856a3f669181d214ed11299902e8ccf1df6d456e2680a3a465",
+    "ordered/lib/libntfs-3g.91.dylib": "bd85c5fa0a9fd97f302a7c99106c724d681b4f9236cd4c94f45e50779820ee7a",
+    "candidate/LocalNFS-19": "3e4ddef27ab8317e5032c389d59ede3472a3dc564d56ca5e0f22eb3d6ab8b9ad",
+    "candidate/lib/libntfs-3g.91.dylib": "12f47fe224109697015614a2d70b49430c7434305e342eba853fef5c4ae5d1ff",
+    "fuse/Resources/bin/ntfs-3g": "24a9e19f44100cf6ad5da350e69c470e32bc1c081ffceb8a67cd8dc99b490627",
+    "fuse/Resources/bin/go-nfsv4": "e2444ea4c29ed499961bd72f374c88c73418a166c9084b26b5a0e12616834b64",
+    "fuse/Frameworks/libfuse-t.dylib": "affeb60046ac6b94733842c5eeab74a52a51f58117a56bb9d0842ac4768d3ad9",
+    "fuse/Frameworks/libintl.8.dylib": "6513c2d926340c4d48d97d18e1d536f5da5c5b12c1d2166aec5cb675cfd3b24d",
+    "fuse/Frameworks/libntfs-3g.91.dylib": "77ac1356f2465567e322167ca539213d99ede63c33a7e2f1f16d3e418c8cb7e8"
+  },
+  "usb": "2.0",
+  "mounted_after_run": false,
+  "phase_test": [
+    {
+      "sector": 512,
+      "phase": "directory",
+      "changed": 10,
+      "copies": 5,
+      "paths": 10,
+      "native_failures": 5
+    },
+    {
+      "sector": 512,
+      "phase": "release",
+      "changed": 19,
+      "copies": 5,
+      "paths": 10,
+      "native_failures": 0
+    },
+    {
+      "sector": 4096,
+      "phase": "directory",
+      "changed": 1,
+      "copies": 2,
+      "paths": 4,
+      "native_failures": 1
+    },
+    {
+      "sector": 4096,
+      "phase": "release",
+      "changed": 10,
+      "copies": 5,
+      "paths": 10,
+      "native_failures": 0
+    }
+  ],
+  "concurrent_scans": [
+    554,
+    734
+  ],
+  "crash_images_only": true
+}

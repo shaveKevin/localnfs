@@ -32,6 +32,10 @@ impl<F: Vfs> Legacy<F> {
     }
 
     pub(crate) async fn protect(&self, id: FileId, write: Option<(u64, &[u8])>) -> VfsResult<()> {
+        // A staged ZIP record is complete. Only readback and unlink are needed.
+        if self.index.lock().unwrap().staged.contains_key(&id) {
+            return Err(VfsError::PermissionDenied);
+        }
         if let Some(path) = self.location(id, false).await? {
             self.raw(&path, id, write).await?;
         }

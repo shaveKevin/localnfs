@@ -168,6 +168,19 @@ pub fn validate_name(name: &str) -> VfsResult<()> {
     Ok(())
 }
 
+/// Scope of a successful unlink. Recovery links can also modify the root.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemoveScope {
+    /// The last link to a closed object disappeared, with no retained
+    /// alias or other namespace change. Report its actual spelling
+    /// and stable ID, even for a request using a case or Unicode alias.
+    Single {
+        id: FileId,
+        name: String,
+    },
+    MayTouchRoot,
+}
+
 /// File IDs must stay valid across rename, and must never be recycled into
 /// another object while a client can still present the old handle.
 #[async_trait]
@@ -231,8 +244,32 @@ pub trait Vfs: Send + Sync + 'static {
     async fn read(&self, id: FileId, offset: u64, count: u32) -> VfsResult<(Vec<u8>, bool)>;
     async fn write(&self, id: FileId, offset: u64, data: &[u8]) -> VfsResult<u32>;
     async fn create_file(&self, parent: FileId, name: &str, mode: u32) -> VfsResult<FileId>;
+    /// A backend may install a creation timestamp while the new inode is
+    /// open. Callers must verify it and apply a missing timestamp normally.
+    async fn create_file_hint(
+        &self,
+        parent: FileId,
+        name: &str,
+        mode: u32,
+        _birthtime: Option<Timestamp>,
+    ) -> VfsResult<FileId> {
+        self.create_file(parent, name, mode).await
+    }
     async fn create_dir(&self, parent: FileId, name: &str, mode: u32) -> VfsResult<FileId>;
     async fn remove(&self, parent: FileId, name: &str) -> VfsResult<()>;
+    /// An exclusive backend may provide a non-repeating revision. Every
+    /// possible mutation advances it at least once, including failed and
+    /// cancelled writes. Return None while dirty work is pending, on failure
+    /// or when the namespace could change outside this backend.
+    fn namespace_revision(&self) -> Option<u64> {
+        None
+    }
+    /// Return Single only when the target and its immediate parent
+    /// are the only objects whose cached attributes can have changed.
+    async fn remove_scoped(&self, parent: FileId, name: &str) -> VfsResult<RemoveScope> {
+        self.remove(parent, name).await?;
+        Ok(RemoveScope::MayTouchRoot)
+    }
     async fn rename(
         &self,
         old_parent: FileId,

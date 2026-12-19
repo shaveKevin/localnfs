@@ -880,6 +880,11 @@ async fn write_commit_verifiers_bounds_and_short_read() {
     let single = ok(&s, &[put(&fh), read(&ZERO, 0, u32::MAX)]).await;
     assert_eq!(single.len(), MAX_IO + 8);
     assert_eq!(&single[..8], words(&[0, MAX_IO as u32]));
+    let tail = ok(&s, &[put(&fh), read(&ZERO, MAX_IO as u64, u32::MAX)]).await;
+    assert_eq!(&tail[..8], words(&[1, 1]));
+    assert_eq!(&tail[8..], b"!\0\0\0");
+    let beyond = ok(&s, &[put(&fh), read(&ZERO, u64::MAX, u32::MAX)]).await;
+    assert_eq!(beyond, words(&[1, 0]));
     let mut many = vec![put(&fh)];
     many.extend(vec![read(&ZERO, 0, u32::MAX); 8]);
     let big = raw(&s, 0, many.len() as u32, &many).await;
@@ -1519,4 +1524,68 @@ async fn darwin_setattr_accepts_only_matching_stat_type_bits() {
     assert_eq!(s.fs.getattr(id).await.unwrap().mode, 0o640);
     ok(&s, &[ROOT, set(&ZERO, &[0, 2], &words(&[0o040750]))]).await;
     assert_eq!(s.fs.getattr(s.fs.root_id()).await.unwrap().mode, 0o750);
+}
+
+#[tokio::test]
+async fn readdir_survives_removed_anchor_but_rejects_unrelated_changes() {
+    // A small wire buffer forces capture just before REMOVE. macOS may
+    // also resume mid-page when the first reply already included EOF.
+    for max in [44, 4096] {
+        let s = server();
+        let dir = s.fs.create_dir(s.fs.root_id(), "d", 0o700).await.unwrap();
+        for n in ["a", "b", "c", "d"] {
+            s.fs.create_file(dir, n, 0o600).await.unwrap();
+        }
+        let fh = handle(&s, "d").await;
+        let list = |cookie, verifier, bytes_limit| {
+            [
+                put(&fh),
+                (
+                    OP_READDIR,
+                    bytes(|w| {
+                        w.write_u64(cookie);
+                        w.write_u64(verifier);
+                        w.write_u32(0);
+                        w.write_u32(bytes_limit);
+                        w.write_bitmap(&[]);
+                    }),
+                ),
+            ]
+        };
+        let first = ok(&s, &list(0, 0, max)).await;
+        let mut r = Reader::new(&first);
+        let v = r.read_u64().unwrap();
+        assert!(r.read_bool().unwrap());
+        let a = r.read_u64().unwrap();
+        assert_eq!(r.read_string().unwrap(), "a");
+        for n in ["a", "c"] {
+            ok(&s, &[put(&fh), name(OP_REMOVE, n)]).await;
+        }
+        call(&s, &list(a, !v, 44), NFS4ERR_NOT_SAME).await;
+        call(&s, &list(u64::MAX, v, 44), NFS4ERR_BAD_COOKIE).await;
+        let next = ok(&s, &list(a, v, 44)).await;
+        assert_eq!(next, ok(&s, &list(a, v, 44)).await);
+        let mut r = Reader::new(&next);
+        assert_eq!(r.read_u64().unwrap(), v);
+        assert!(r.read_bool().unwrap());
+        let b = r.read_u64().unwrap();
+        assert_eq!(r.read_string().unwrap(), "b");
+        assert_eq!(&next[40..], 0u32.to_be_bytes());
+        ok(&s, &[put(&fh), name(OP_REMOVE, "b")]).await;
+        let last = ok(&s, &list(b, v, 44)).await;
+        let mut r = Reader::new(&last);
+        assert_eq!(r.read_u64().unwrap(), v);
+        assert!(r.read_bool().unwrap());
+        let d = r.read_u64().unwrap();
+        assert_eq!(r.read_string().unwrap(), "d");
+        assert_eq!(&last[40..], 1u32.to_be_bytes());
+        s.fs.rename(dir, "d", dir, "e").await.unwrap();
+        call(&s, &list(b, v, 44), NFS4ERR_NOT_SAME).await;
+        s.fs.remove(dir, "e").await.unwrap();
+        let end = ok(&s, &list(d, v, 44)).await;
+        assert_eq!(&end[8..], words(&[0, 1]));
+        let replacement = s.fs.create_file(dir, "d", 0o600).await.unwrap();
+        call(&s, &list(b, v, 44), NFS4ERR_NOT_SAME).await;
+        assert_eq!(s.fs.lookup(dir, "d").await.unwrap(), replacement);
+    }
 }

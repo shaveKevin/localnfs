@@ -1,5 +1,15 @@
 # LocalNFS 与 FUSE-T 性能对标
 
+[Build 24 目录先落盘与批量删除](PERFORMANCE-DELETE-BUILD24.md)记录了写回顺序和恢复边界。
+
+[Build 23 随盘恢复、并发扫描和批量删除](PERFORMANCE-DELETE-BUILD23.md)记录了双日志提交和合并写回的验证结果。
+
+[Build 22 的 SK USB 2.0 实测](PERFORMANCE-DELETE-BUILD22.md)比较了 Build 19、20、21、22 和 Fuse-T。千文件删除比 Build 21 少用 0.97 秒，仍需 Fuse-T 约 4.1 倍的时间。
+
+[Build 17 复制后立即删除的回归与性能对比](PERFORMANCE-COPY-DELETE.md)覆盖同一次挂载中的扩展属性、跨目录符号链接和目录删除。
+
+2026-12-18 的[个人版 Build 11、Build 12 和 FUSE-T 三方复测](PERFORMANCE-BUILD12.md)单独记录了小文件性能和适用范围。下文保留此前的测试条件和结果。
+
 2026-12-17，Apple Silicon，macOS 27.2.1，Rust 1.100.0，普通用户运行。对照对象是 FUSE-T（go-nfsv4 + ntfs-3g），取自一个旧版应用包。两边交替运行，每轮使用独立新建的 NTFS 镜像，读写块都协商为 512 KiB。表中数字为三轮中位数。测试时系统盘约 97% 已用，曾有一整轮两边写入速度同时下降到正常的十分之一左右，该轮已作废重测。数字只描述本机私有镜像，不能推断 USB 硬盘的绝对速度。
 
 ## 结果

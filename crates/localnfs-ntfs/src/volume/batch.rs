@@ -31,9 +31,9 @@ impl Volume {
         unsafe { libc::arc4random_buf(random.as_mut_ptr().cast(), random.len()) };
         let stage = format!(".localnfs-batch-{:032x}", u128::from_ne_bytes(random));
         check_dest(&stage)?;
-        let dir = self.create(parent, &stage, true, 0o700, "")?;
+        let dir = self.create(parent, &stage, true, 0o700, "", None)?;
         for (component, data) in files {
-            let id = self.create(dir, component, false, 0o600, "")?;
+            let id = self.create(dir, component, false, 0o600, "", None)?;
             if !data.is_empty() && self.write(id, 0, data)? as usize != data.len() {
                 return Err(VfsError::Io("short batch write".into()));
             }

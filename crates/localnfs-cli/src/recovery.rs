@@ -129,6 +129,31 @@ pub async fn offline(source: Source, operation: super::options::Offline) -> Resu
         return Err(Failure::new("INVALID", "expected an image"));
     };
     let (export, path) = match operation {
+        Offline::Deletes(log, out) => {
+            let output = tokio::task::spawn_blocking(move || {
+                match log {
+                    Some(log) => NtfsVfs::recover_delete_copy_with_guard(
+                        &image,
+                        &log,
+                        &out,
+                        super::worker::confine_copy,
+                    ),
+                    None => NtfsVfs::recover_portable_copy_with_guard(
+                        &image,
+                        &out,
+                        super::worker::confine_copy,
+                    ),
+                }
+                .map(|()| out)
+            })
+            .await?
+            .map_err(|e| Failure::new(e.code(), e.to_string()))?;
+            super::emit(
+                true,
+                json!({"event":"delete-recovery-copy","output":output,"dirty":true}),
+            )?;
+            return Ok(());
+        }
         Offline::Recover(out) => {
             let (out, outcomes) = tokio::task::spawn_blocking(move || {
                 NtfsVfs::recover_copy_with_guard(&image, &out, super::worker::confine_copy)

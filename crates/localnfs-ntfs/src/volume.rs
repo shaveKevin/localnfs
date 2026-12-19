@@ -158,8 +158,12 @@ pub struct Volume {
     pub failed: bool,
     names: RefCell<NameIndex>,
     open_files: HashMap<u64, OpenFile>,
+    // Only entries actually created in this mount qualify. Retain
+    // sequenced IDs, never treat the name alone as evidence of staging.
+    copy_stages: std::collections::VecDeque<(u64, u64, String, std::time::Instant)>,
     raw: Drive,
     // Locked descriptor must survive rn_unmount, including on startup errors.
+    _journal: Option<crate::delete_log::Handle>,
     _lock: VolumeLock,
     pub root: u64,
     pub caps: Capabilities,
@@ -197,6 +201,92 @@ impl Volume {
         file: File,
         options: MountOptions,
         recovery_copy: bool,
+    ) -> Result<Self, MountError> {
+        Self::open_inner(file, options, recovery_copy, None)
+    }
+
+    pub(super) fn managed(
+        file: File,
+        options: MountOptions,
+        log: Option<File>,
+        portable: bool,
+    ) -> Result<Self, MountError> {
+        let mut v = Self::open_inner(file, options, false, log)?;
+        if options.read_only {
+            if unsafe { rn_is_dirty(v.raw) } != 0
+                && !v._journal.as_ref().is_some_and(|h| h.active())
+            {
+                if let Some(h) = crate::delete_log::Handle::probe(v.raw, v.root)? {
+                    // Reopen the same locked descriptor so all cached NTFS
+                    // metadata is loaded through the validated overlay.
+                    v.shutdown()
+                        .map_err(|_| MountError("IO", "portable preflight failed".into()))?;
+                    let mut serial = 0;
+                    let mut root = 0;
+                    let mut hibernated = 0;
+                    let mut raw = ptr::null_mut();
+                    let code = unsafe {
+                        rn_mount(
+                            v._lock.0.as_raw_fd(),
+                            1,
+                            0,
+                            h.context(),
+                            &mut raw,
+                            &mut root,
+                            &mut serial,
+                            &mut hibernated,
+                        )
+                    };
+                    if code != 0 {
+                        return Err(MountError(
+                            "IO",
+                            "cannot verify on-volume deletion log".into(),
+                        ));
+                    }
+                    v.raw = raw;
+                    v._journal = Some(h);
+                    if serial != v.caps.fsid || root != v.root {
+                        return Err(MountError(
+                            "IO",
+                            "portable recovery identity changed".into(),
+                        ));
+                    }
+                }
+            }
+        } else if portable && options.durability == Durability::Ordered {
+            let h = v
+                ._journal
+                .as_mut()
+                .ok_or_else(|| MountError("INVALID", "portable writer needs a host log".into()))?;
+            v.failed = true;
+            let result = h.enable(v.raw, v.root, &v._lock.0);
+            v.failed = false;
+            if let Err(e) = result {
+                v.failed = !matches!(
+                    e.raw_os_error(),
+                    Some(libc::EEXIST | libc::ENOSPC | libc::EOPNOTSUPP)
+                );
+                return Err(MountError(
+                    "DELETE_RECOVERY",
+                    format!("cannot prepare fresh on-volume log: {e}"),
+                ));
+            }
+        }
+        Ok(v)
+    }
+    pub(super) fn with_log(
+        file: File,
+        options: MountOptions,
+        log: File,
+    ) -> Result<Self, MountError> {
+        Self::open_inner(file, options, false, Some(log))
+    }
+
+    fn open_inner(
+        file: File,
+        options: MountOptions,
+        recovery_copy: bool,
+        log: Option<File>,
     ) -> Result<Self, MountError> {
         if options.read_only && options.remove_hiberfile {
             return Err(MountError(
@@ -241,6 +331,13 @@ impl Volume {
             return Err(io::Error::last_os_error().into());
         }
         let lock = VolumeLock(file);
+        let journal = log
+            .map(|f| {
+                crate::delete_log::Journal::new(f, &lock.0, options.read_only, options.uid)
+                    .map(crate::delete_log::Handle::new)
+            })
+            .transpose()?;
+        let ctx = journal.as_ref().map_or(ptr::null_mut(), |j| j.context());
         let mut raw = ptr::null_mut();
         let (mut root, mut fsid, mut hibernated) = (0, 0, 0);
         let code = unsafe {
@@ -251,6 +348,7 @@ impl Volume {
                     fd,
                     options.read_only as i32,
                     options.remove_hiberfile as i32,
+                    ctx,
                     &mut raw,
                     &mut root,
                     &mut fsid,
@@ -279,6 +377,12 @@ impl Volume {
                     "Windows hibernation or cached metadata".into(),
                 ))
             }
+            -5 => {
+                return Err(MountError(
+                    "DELETE_RECOVERY",
+                    "pending on-volume deletion log requires managed read-only access".into(),
+                ))
+            }
             -4 => return Err(MountError("LOCKED", "BitLocker volume is locked".into())),
             e => return Err(io::Error::from_raw_os_error(e).into()),
         }
@@ -295,8 +399,10 @@ impl Volume {
             failed: false,
             names: RefCell::default(),
             open_files: HashMap::new(),
+            copy_stages: Default::default(),
             raw,
             _lock: lock,
+            _journal: journal,
             root,
             caps,
             options,
@@ -344,9 +450,23 @@ impl Volume {
                 }
             }
         }
-        let clean = !self.failed
+        let mut clean = !self.failed
             && !std::thread::panicking()
             && (self.caps.read_only || self.intent_streams().is_ok_and(|names| names.is_empty()));
+        if clean && self._journal.as_ref().is_some_and(|h| h.mirrored()) {
+            // The stream must survive every failed full device flush.
+            if self.sync(None).is_err()
+                || self
+                    ._journal
+                    .as_mut()
+                    .unwrap()
+                    .finish(self.raw, self.root, &self._lock.0)
+                    .is_err()
+            {
+                self.failed = true;
+                clean = false;
+            }
+        }
         let drive = std::mem::replace(&mut self.raw, ptr::null_mut());
         check(unsafe { rn_unmount(drive, clean as i32) })
     }
@@ -408,10 +528,32 @@ impl Volume {
         check(unsafe { rn_sync(self.raw, id.unwrap_or_default(), id.is_some() as i32, level) })
     }
 
+    // The guard never leaves this worker or spans an await. The bridge
+    // also invalidates the entire window before every positioned write.
+    pub(super) fn metadata_reads<T>(&self, ttl_ns: u64, op: impl FnOnce(&Self) -> T) -> T {
+        if ttl_ns == 0 || self.failed {
+            return op(self);
+        }
+        struct Reset(Drive);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                unsafe { rn_metadata_reads(self.0, 0) };
+            }
+        }
+        unsafe { rn_metadata_reads(self.raw, ttl_ns) };
+        let _reset = Reset(self.raw);
+        op(self)
+    }
+
     pub fn stats(&self) -> IoStats {
         let mut out = IoStats::default();
         // Only the serial worker can inspect its live drive.
         unsafe { rn_stats(self.raw, &mut out) };
+        if let Some(h) = &self._journal {
+            let (count, ns) = h.fences();
+            out.barriers += count;
+            out.barrier_ns += ns;
+        }
         out
     }
 
@@ -428,8 +570,9 @@ impl Volume {
         })
     }
 
-    pub fn open(&mut self, id: u64, write: bool) -> VfsResult<()> {
-        let attr = self.stat(id)?;
+    pub fn open(&mut self, id: u64, write: bool) -> VfsResult<DirAttr> {
+        let row = self.metadata(id, false, false)?;
+        let attr = &row.attr;
         if attr.file_type == FileType::Directory {
             return Err(VfsError::IsADirectory);
         }
@@ -444,7 +587,7 @@ impl Volume {
         }
         let file = self.open_files.entry(id).or_default();
         file.count = file.count.checked_add(1).ok_or(VfsError::Busy)?;
-        Ok(())
+        Ok(row)
     }
 
     pub fn close(&mut self, id: u64) -> VfsResult<()> {
@@ -462,15 +605,10 @@ impl Volume {
         Ok(())
     }
 
-    /// Delete without a recovery record: only under [Durability::Ordered],
-    /// for a closed regular file with a single name. Directories, symlinks,
-    /// hard-linked or open files and [Durability::Full] keep the full
-    /// intent / backup protocol. An interrupted direct delete leaves no
-    /// intent to report; the file is either still present or gone.
     /// Ordered mode removes a closed single-name file or an (already
     /// verified) empty directory without an intent record or backup link.
     /// An interrupted native delete can leave an index inconsistency for
-    /// chkdsk, never the loss of anything the caller meant to keep.
+    /// chkdsk. A dirty drive is never silently repaired or reopened writable.
     fn direct_delete(&self, attr: &FileAttr) -> bool {
         self.options.durability == Durability::Ordered
             && match attr.file_type {
@@ -514,8 +652,18 @@ impl Volume {
     }
 
     pub fn metadata(&self, id: u64, listing: bool, want_named: bool) -> VfsResult<DirAttr> {
+        self.inspect(id, listing, want_named, false)
+    }
+
+    fn inspect(
+        &self,
+        id: u64,
+        listing: bool,
+        want_named: bool,
+        removing: bool,
+    ) -> VfsResult<DirAttr> {
         let mut i = Info::default();
-        check(unsafe { rn_stat(self.raw, id, &mut i, listing as i32) })?;
+        check(unsafe { rn_stat(self.raw, id, &mut i, listing as i32, removing as i32) })?;
         let file_type = match i.kind {
             4 => FileType::Directory,
             8 => FileType::Regular,
@@ -663,6 +811,24 @@ impl Volume {
         Ok(id)
     }
 
+    // Only for non-mutating client probes. A published directory token
+    // covers the full index, including DOS names. Possible hits, evictions,
+    // collisions and the protected root still take the live lookup path.
+    // Never authorize a create, rename or unlink from a negative hint.
+    pub(super) fn lookup(&self, parent: u64, name: &str) -> VfsResult<u64> {
+        if parent != self.root {
+            let mut names = self.names.borrow_mut();
+            if let Some(token) = names.token(parent) {
+                let key = names.key(token, &self.key(name));
+                if matches!(names.get(key), Hint::Absent) {
+                    Name::new(name)?;
+                    return Err(VfsError::NotFound);
+                }
+            }
+        }
+        self.resolve(parent, name).map(|pair| pair.0)
+    }
+
     pub fn resolve(&self, parent: u64, name: &str) -> VfsResult<(u64, String)> {
         if parent == self.root
             && matches!(
@@ -756,6 +922,30 @@ impl Volume {
         }
     }
 
+    pub(super) fn record_stage(&mut self, parent: u64, id: u64, name: &str) {
+        if name
+            .strip_prefix(".BC.T_")
+            .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            if self.copy_stages.len() == 128 {
+                self.copy_stages.pop_front();
+            }
+            self.copy_stages
+                .push_back((parent, id, name.to_owned(), std::time::Instant::now()));
+        }
+    }
+
+    // Darwin copyfile stages names briefly between OPEN and RENAME.
+    // Keep exact lookups and all mutation checks live. After the short
+    // publication window even an abandoned stage is enumerable.
+    fn staging_copy(&self, parent: u64, id: u64, name: &str) -> bool {
+        name.starts_with(".BC.T_")
+            && self.copy_stages.iter().rev().any(|(p, i, n, t)| {
+                (*p, *i, n.as_str()) == (parent, id, name)
+                    && t.elapsed() < std::time::Duration::from_millis(750)
+            })
+    }
+
     pub fn entries(
         &self,
         parent: u64,
@@ -779,6 +969,9 @@ impl Volume {
             }
             if !seen {
                 seen = cookie == pos;
+                return Ok(false);
+            }
+            if self.staging_copy(parent, id, name) {
                 return Ok(false);
             }
             if entries.len() == limit.min(4096) {
@@ -805,7 +998,12 @@ impl Volume {
         dir: bool,
         mode: u32,
         target: &str,
+        birthtime: Option<Timestamp>,
     ) -> VfsResult<u64> {
+        let birthtime = match birthtime {
+            Some(time) => ticks(Some(SetTime::Exact(time)), time)?,
+            None => -1,
+        };
         self.vacant(parent, name)?;
         let component = Name::new(name)?;
         let mut id = 0;
@@ -822,6 +1020,7 @@ impl Volume {
                 (mode & 0o777) as i32,
                 target.as_ptr(),
                 target.len() as i32,
+                birthtime,
                 &mut id,
             )
         });
@@ -859,8 +1058,11 @@ impl Volume {
     }
 
     fn unlink(&self, id: u64, parent: u64, name: &str) -> VfsResult<()> {
+        self.unlink_inner(id, parent, name, false)
+    }
+    fn unlink_inner(&self, id: u64, parent: u64, name: &str, direct: bool) -> VfsResult<()> {
         let component = Name::new(name)?;
-        check(unsafe { rn_unlink(self.raw, id, parent, &component) })?;
+        check(unsafe { rn_unlink(self.raw, id, parent, &component, direct.into()) })?;
         match self.exact(parent, name) {
             Err(VfsError::NotFound) => {
                 let mut names = self.names.borrow_mut();
@@ -874,39 +1076,81 @@ impl Volume {
         }
     }
 
-    pub fn remove(&mut self, parent: u64, name: &str) -> VfsResult<()> {
+    pub fn remove(&mut self, parent: u64, name: &str) -> VfsResult<RemoveScope> {
+        self.remove_inner(parent, name, false)?
+            .ok_or(VfsError::Stale)
+    }
+
+    // Only the exclusive worker can hold an unacknowledged group. None
+    // means no mutation: fence the preceding prefix and retry normally.
+    pub(super) fn try_group_remove(
+        &mut self,
+        parent: u64,
+        name: &str,
+    ) -> VfsResult<Option<RemoveScope>> {
+        self.remove_inner(parent, name, true)
+    }
+
+    fn remove_inner(
+        &mut self,
+        parent: u64,
+        name: &str,
+        grouped: bool,
+    ) -> VfsResult<Option<RemoveScope>> {
+        // Never span jobs or await points. The C bridge discards entries
+        // before the first write, so even post-unlink verification is cold.
+        struct UnlinkReads(Drive);
+        impl Drop for UnlinkReads {
+            fn drop(&mut self) {
+                unsafe { rn_remove_reads(self.0, 0) };
+            }
+        }
+        let reads = (self.options.durability == Durability::Ordered).then(|| {
+            unsafe { rn_remove_reads(self.raw, 1) };
+            UnlinkReads(self.raw)
+        });
         let (id, name) = self.resolve(parent, name)?;
-        let attr = self.stat(id)?;
+        let attr = self.inspect(id, false, false, true)?.attr;
+        if grouped && (attr.file_type != FileType::Regular || !self.direct_delete(&attr)) {
+            return Ok(None);
+        }
         if attr.file_type == FileType::Directory {
-            check(unsafe { rn_check_empty(self.raw, id) })?;
             self.names.borrow_mut().forget(id);
         }
         if attr.nlink + u32::from(self.retained(id).is_some()) >= 1024 {
             return Err(VfsError::Unsupported);
         }
-        self.verify_link(id, parent, &name)?;
         if self.direct_delete(&attr) {
+            // rn_unlink checks the live index, sequenced parent and all
+            // FILE_NAME links immediately before the first write. No intent
+            // or backup step intervenes here to require a second preflight.
             // The caller asked for this object to disappear and nothing else
             // depends on it, so skip the intent record and backup link.
-            let result = self
-                .unlink(id, parent, &name)
-                .and_then(|()| self.sync_ordered(None));
+            let result = self.unlink_inner(id, parent, &name, true).and_then(|()| {
+                if grouped {
+                    Ok(())
+                } else {
+                    self.sync_ordered(None)
+                }
+            });
             if matches!(result, Err(VfsError::Io(_))) {
                 // A partial native unlink leaves an unknown index state.
                 self.failed = true;
             }
-            return result;
+            return result.map(|()| Some(RemoveScope::Single { id, name }));
         }
+        drop(reads); // No reuse during intent logging, backup or recovery.
+        self.verify_link(id, parent, &name)?;
         let owned = self.begin(id, parent, &name, 0, "", None)?;
         self.backup(id, &owned)?;
         self.unlink(id, parent, &name)?;
         self.barrier("removed")?;
         if self.needs_retention(id) {
             self.retain(id, owned);
-            Ok(())
         } else {
-            self.release(id, owned)
+            self.release(id, owned)?;
         }
+        Ok(Some(RemoveScope::MayTouchRoot))
     }
 
     fn check_move(&self, id: u64, mut parent: u64) -> VfsResult<()> {

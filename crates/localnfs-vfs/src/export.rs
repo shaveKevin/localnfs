@@ -274,6 +274,12 @@ impl<F: Vfs> Vfs for ExportFs<F> {
         match object {
             Object::Real(real) => {
                 if self.hidden(real, name) {
+                    if self.no_appledouble && Path::archive_name(name) {
+                        if let Some(ad) = &self.legacy {
+                            let id = ad.staged_archive(&Path::new(real, name)).await?;
+                            return self.observed(id, real, name, true);
+                        }
+                    }
                     return Err(VfsError::NotFound);
                 }
                 self.observed(self.cached_lookup(real, name).await?, real, name, false)
@@ -357,6 +363,16 @@ impl<F: Vfs> Vfs for ExportFs<F> {
     }
 
     async fn create_file(&self, parent: FileId, name: &str, mode: u32) -> VfsResult<FileId> {
+        self.create_file_hint(parent, name, mode, None).await
+    }
+
+    async fn create_file_hint(
+        &self,
+        parent: FileId,
+        name: &str,
+        mode: u32,
+        birthtime: Option<Timestamp>,
+    ) -> VfsResult<FileId> {
         self.writable()?;
         let (object, _guard) = self.resolve_locked(parent).await?;
         match object {
@@ -364,7 +380,9 @@ impl<F: Vfs> Vfs for ExportFs<F> {
                 self.creating(real, name).await?;
                 let _change = self.adding(real, name, None);
                 self.observed(
-                    self.inner.create_file(real, name, mode).await?,
+                    self.inner
+                        .create_file_hint(real, name, mode, birthtime)
+                        .await?,
                     real,
                     name,
                     true,
@@ -394,16 +412,30 @@ impl<F: Vfs> Vfs for ExportFs<F> {
         )
     }
 
+    fn namespace_revision(&self) -> Option<u64> {
+        self.inner.namespace_revision()
+    }
+
     async fn remove(&self, parent: FileId, name: &str) -> VfsResult<()> {
+        self.remove_scoped(parent, name).await.map(drop)
+    }
+
+    async fn remove_scoped(&self, parent: FileId, name: &str) -> VfsResult<RemoveScope> {
         self.writable()?;
         match self.object(parent)? {
-            Object::Real(real) => self.change_namespace(real, name, None).await,
+            Object::Real(real) => match self.change_namespace(real, name, None).await? {
+                RemoveScope::Single { id, .. } if self.indirect(id) => {
+                    Ok(RemoveScope::MayTouchRoot)
+                }
+                scope => Ok(scope),
+            },
             Object::Dir(owner) => {
                 validate_name(name)?;
                 let guard = self.attr_lock.clone().write_owned().await;
                 self.inner.getattr(owner).await.map_err(stale)?;
                 let _change = self.attr_change(owner);
-                self.remove_attr(owner, name, guard).await
+                self.remove_attr(owner, name, guard).await?;
+                Ok(RemoveScope::MayTouchRoot)
             }
             Object::Attr(..) => Err(VfsError::NotADirectory),
         }
@@ -418,10 +450,10 @@ impl<F: Vfs> Vfs for ExportFs<F> {
     ) -> VfsResult<()> {
         self.writable()?;
         match (self.object(old_parent)?, self.object(new_parent)?) {
-            (Object::Real(old), Object::Real(new)) => {
-                self.change_namespace(old, old_name, Some((new, new_name)))
-                    .await
-            }
+            (Object::Real(old), Object::Real(new)) => self
+                .change_namespace(old, old_name, Some((new, new_name)))
+                .await
+                .map(drop),
             (Object::Dir(old), Object::Dir(new)) if old == new => {
                 validate_name(old_name)?;
                 validate_name(new_name)?;
@@ -472,7 +504,7 @@ impl<F: Vfs> Vfs for ExportFs<F> {
                 }
                 self.inner.open(real, write).await?;
                 if let Err(error) = self.pin(id, true) {
-                    // An indirect real ID may have been evicted during open.
+                    // Balance the backend open even if pinning fails.
                     let _change = self.attr_change(real);
                     let _root = self.attr_change(self.root_id());
                     self.inner.close(real).await?;

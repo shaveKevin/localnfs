@@ -92,9 +92,10 @@ fn partition(path: &Path) -> bool {
         .all(|s| !s.is_empty() && s.len() <= 8 && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn info_field(plist: &[u8], name: &str) -> Result<String> {
+pub(super) fn info_field(plist: &[u8], name: &str) -> Result<String> {
     let mut proc = Command::new("/usr/bin/plutil")
         .args(["-extract", name, "raw", "-o", "-", "-"])
+        .stderr(Stdio::null())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -575,8 +576,10 @@ impl Endpoint {
         // open. Short client caching avoids a GETATTR per stat without the
         // minute-long windows FUSE-T uses (acregmax=60). Directory listings
         // stay shorter: converting a legacy ._ companion changes a directory
-        // as a side effect.
-        let mut opts=format!("vers=4.0,sec=sys,hard,intr,retrycnt=0,nocallback,nosuid,nodev,nfc,rsize={},wsize={},acregmin=1,acregmax=10,acdirmin=1,acdirmax=3",o.rsize,o.wsize);
+        // as a side effect. Keep kernel NFC conversion off: it rejects
+        // non-ASCII symlink targets with '/' before sending CREATE. NTFS
+        // folds component aliases itself. A link target is opaque text.
+        let mut opts=format!("vers=4.0,sec=sys,hard,intr,retrycnt=0,nocallback,nosuid,nodev,rsize={},wsize={},acregmin=1,acregmax=10,acdirmin=1,acdirmax=3",o.rsize,o.wsize);
         if o.read_only {
             opts.push_str(",ro");
         }

@@ -95,7 +95,18 @@ impl<F: Vfs> Nfs4State<F> {
         self.writable()?;
         let mut renamed_from = None;
         match op {
-            OP_REMOVE => self.fs.remove(dest, name).await?,
+            OP_REMOVE => {
+                if dir.file_type == FileType::Directory && permission(&dir, 0o400).is_ok() {
+                    let verifier = self.handles.key.hash_one((dest, dir.change_id));
+                    self.before_remove((dest, verifier)).await?;
+                }
+                let scope = self.fs.remove_scoped(dest, name).await?;
+                let revision = self.fs.namespace_revision();
+                self.continuations
+                    .lock()
+                    .unwrap()
+                    .removed(dest, scope, revision);
+            }
             OP_LINK => {
                 if !self.fs.capabilities().hardlinks {
                     return Err(Error(NFS4ERR_NOTSUPP));
@@ -177,26 +188,30 @@ impl<F: Vfs> Nfs4State<F> {
             return Err(Error(NFS4ERR_BAD_COOKIE));
         }
         let expected = self.handles.key.hash_one((file, dir.change_id));
-        if cookie != 0 && verifier != expected {
-            return Err(Error(NFS4ERR_NOT_SAME));
-        }
         // READDIR4resok includes cookieverf, the terminating null pointer
         // and eof. Per-entry lengths include the "next" list discriminant.
         if maxcount < 16 {
             return Err(Error(NFS4ERR_TOOSMALL));
         }
         let limit = ((maxcount - 16) / 28).clamp(1, 4096);
-        let (entries, mut eof) = self.fs.readdir(file, cookie, limit).await?;
+        let continuing = cookie != 0 && verifier != expected;
+        let (entries, mut eof) = if continuing {
+            self.resume_after_remove((file, verifier), cookie, limit)
+                .await?
+        } else {
+            self.fs.readdir(file, cookie, limit).await?
+        };
         if entries.len() > limit || entries.is_empty() && !eof {
             return Err(Error(NFS4ERR_SERVERFAULT));
         }
+        let complete = eof;
         let stat = self.stat_for(mask).await;
         let mut seen = HashSet::new();
         let mut batching = mask != 0 && stat.is_ok();
         let mut batch = Vec::new().into_iter();
         let mut names = 0;
         let start = w.as_slice().len();
-        w.write_u64(expected);
+        w.write_u64(if continuing { verifier } else { expected });
         for (index, entry) in entries.iter().enumerate() {
             if entry.cookie < 3
                 || entry.cookie == cookie
@@ -275,6 +290,11 @@ impl<F: Vfs> Nfs4State<F> {
         }
         w.write_bool(false);
         w.write_bool(eof);
+        if cookie == 0 && dir.file_type == FileType::Directory && !self.fs.capabilities().read_only
+        {
+            self.remember_scan((file, expected), entries, complete)
+                .await?;
+        }
         Ok(())
     }
 }

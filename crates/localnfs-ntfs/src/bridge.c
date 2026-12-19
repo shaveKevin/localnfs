@@ -22,8 +22,31 @@ typedef struct {
     uint64_t read_bytes, write_bytes, barriers, barrier_ns;
 } IoStats;
 
+// The index walkers revisit the same records before insertion/deletion.
+// Share only complete, exact-range reads within one synchronous operation.
+// A single write (including an unaligned edge) ends reuse unconditionally.
+typedef struct {
+    unsigned used;
+    s64 offsets[4], lengths[4];
+    uint8_t pages[4][4096];
+} IndexReads;
+
+// One partial-sector read/modify/write during a direct native unlink.
+// No other sector or sync may pass a pending write.
+#define MAX_BLOCK 4096
+typedef struct {
+    s64 pos;
+    int dirty;
+    uint8_t data[MAX_BLOCK];
+} Edge;
+
 typedef struct {
     int fd;
+    Edge *unlink_edge;
+    void *journal;
+    int staging, replay, committing;
+    unsigned records;
+    uint64_t epoch_started;
     struct ntfs_device_operations ops;
     ntfs_volume *vol;
     NTFS_BOOT_SECTOR boot;
@@ -37,6 +60,11 @@ typedef struct {
     // cache. Every path outside rn_sync's ordered request stays FULL.
     int sync_level, unflushed;
     IoStats stats;
+    IndexReads *index_reads;
+    // Metadata probes share these slots. Direct unlink borrows the storage
+    // with a fresh lifetime, never the content of an earlier probe.
+    IndexReads metadata;
+    uint64_t metadata_start;
 } Drive;
 
 #define RN_SYNC_FULL 0
@@ -50,6 +78,28 @@ typedef struct {
 #ifndef F_BARRIERFSYNC
 #define F_BARRIERFSYNC 85
 #endif
+
+// The worker enters this scope for GETATTR/LOOKUP, named-attribute probes
+// and READDIR attributes. No disk page survives a write, even a failed one.
+// Expiry is measured from the start of the window, never extended by hits.
+void rn_metadata_reads(Drive *d, uint64_t ttl_ns) {
+    d->index_reads = NULL;
+    if (!ttl_ns || d->failed || d->recovery_copy) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!d->metadata.used || now - d->metadata_start >= ttl_ns) {
+        d->metadata.used = 0;
+        d->metadata_start = now;
+    }
+    d->index_reads = &d->metadata;
+}
+
+// Resolve, inspect and check both ends of a link against one fresh view
+// on the exclusive worker. Never import a GETATTR/LOOKUP snapshot into an
+// unlink. A failed operation, a slow-path fallback or a write ends reuse.
+void rn_remove_reads(Drive *d, int begin) {
+    d->metadata.used = 0;
+    d->index_reads = begin && !d->failed && !d->recovery_copy ? &d->metadata : NULL;
+}
 
 void rn_stats(Drive *d, IoStats *out) {
     *out = d->stats;
@@ -240,7 +290,6 @@ static int borrow_close(struct ntfs_device *dev) {
 // Darwin raw devices require whole logical blocks, even for boot reads.
 // Refuse missing geometry or a volume extending beyond the supplied slice.
 // Use the same transfer path for images, with their BPB sector size.
-#define MAX_BLOCK 4096
 // Negative codes are powers of two in bytes, positive codes are cluster
 // multiples. Bound both encodings before the library shifts signed ints.
 static uint32_t record_size(int code, uint32_t cluster) {
@@ -306,14 +355,39 @@ static int geometry(Drive *d) {
     return 0;
 }
 
+// Log callbacks run synchronously on this drive's owner. The journal is
+// pre-opened and never parsed with broker privileges.
+extern int64_t rn_delete_log(void *, int, int, uint64_t, void *, size_t);
+enum { LOG_OPEN, LOG_RECOVER, LOG_STAGE, LOG_READ, LOG_COMMIT, LOG_RETIRE, LOG_ROLLOVER, LOG_APPLY,
+       LOG_FREE_FILE, LOG_BITMAP, LOG_COVERED };
+static int log_error(Drive *d) {
+    d->failed = 1;
+    errno = EIO;
+    return -1;
+}
+
 static int transfer(Drive *d, void *buf, size_t n, s64 pos, int writing) {
+    if (writing && d->staging) {
+        if (rn_delete_log(d->journal,d->fd,LOG_STAGE,pos,buf,n)<0) return log_error(d);
+        return 0;
+    }
+    if (!writing && !d->failed && !d->replay && (d->records || d->staging)) {
+        // Only an entirely covered range can avoid the base-device read.
+        int64_t covered=rn_delete_log(d->journal,d->fd,LOG_COVERED,pos,buf,n);
+        if (covered<0) return log_error(d);
+        if (covered) return 0;
+    }
     ssize_t result;
     do {
         result = writing ? pwrite(d->fd, buf, n, pos) : pread(d->fd, buf, n, pos);
     } while (result < 0 && errno == EINTR);
     if (result == (ssize_t)n) {
         if (writing) d->stats.write_bytes += n;
-        else d->stats.read_bytes += n;
+        else {
+            d->stats.read_bytes += n;
+            if ((d->staging || d->replay || d->records) &&
+                rn_delete_log(d->journal,d->fd,LOG_READ,pos,buf,n)<0) return log_error(d);
+        }
         return 0;
     }
     if (result >= 0) errno = EIO;
@@ -321,8 +395,23 @@ static int transfer(Drive *d, void *buf, size_t n, s64 pos, int writing) {
     return -1;
 }
 
+// The next access can reuse a partial sector only if it addresses
+// this same block. In particular, an aligned read flushes it first.
+// A failed write poisons the drive and is never retried at shutdown.
+static int drain_edge(Drive *d) {
+    Edge *edge = d->unlink_edge;
+    if (!edge || edge->pos < 0) return 0;
+    s64 pos = edge->pos;
+    edge->pos = -1;
+    if (!edge->dirty) return 0;
+    edge->dirty = 0;
+    if (d->failed) { errno = EIO; return -1; }
+    return transfer(d, edge->data, d->block, pos, 1);
+}
+
 // The worker holds exclusive access. Preserve bytes on either edge of an
 // unaligned request and never touch bytes outside the NTFS volume.
+static int checkpoint(Drive *d);
 static s64 positioned(struct ntfs_device *dev, void *buf, s64 n, s64 pos, int writing) {
     Drive *d = dev->d_private;
     if (n < 0 || pos < 0 || n > d->limit - pos || (n && !buf)) {
@@ -331,6 +420,8 @@ static s64 positioned(struct ntfs_device *dev, void *buf, s64 n, s64 pos, int wr
         return -1;
     }
     if (writing) {
+        d->metadata.used = 0;
+        d->index_reads = NULL;
         if (NDevReadOnly(dev) || !(d->setting_flag || d->owns_dirty || d->recovery_copy)) {
             errno = EROFS;
             return -1;
@@ -339,6 +430,8 @@ static s64 positioned(struct ntfs_device *dev, void *buf, s64 n, s64 pos, int wr
             errno = EIO;
             return -1;
         }
+        // Never mix a non-delete write with a recoverable epoch.
+        if (!d->staging && d->records && checkpoint(d)) return log_error(d);
         NDevSetDirty(dev);
     }
     uint8_t edge[MAX_BLOCK];
@@ -349,14 +442,22 @@ static s64 positioned(struct ntfs_device *dev, void *buf, s64 n, s64 pos, int wr
         if (offset || left < d->block) {
             chunk = d->block - offset;
             if (chunk > (uint64_t)left) chunk = left;
-            if (transfer(d, edge, d->block, pos - offset, 0)) return -1;
+            Edge *slot = d->unlink_edge;
+            uint8_t *bytes = slot ? slot->data : edge;
+            s64 base = pos - (s64)offset;
+            if (!slot || slot->pos != base) {
+                if (drain_edge(d) || transfer(d, bytes, d->block, base, 0)) return -1;
+                if (slot) slot->pos = base;
+            }
             if (writing) {
-                memcpy(edge + offset, data, chunk);
-                if (transfer(d, edge, d->block, pos - offset, 1)) return -1;
+                memcpy(bytes + offset, data, chunk);
+                if (slot) slot->dirty = 1;
+                else if (transfer(d, bytes, d->block, base, 1)) return -1;
             } else {
-                memcpy(data, edge + offset, chunk);
+                memcpy(data, bytes + offset, chunk);
             }
         } else {
+            if (drain_edge(d)) return -1;
             chunk = left > (1 << 20) ? (1 << 20) : left - left % d->block;
             if (transfer(d, data, chunk, pos, writing)) return -1;
         }
@@ -369,7 +470,30 @@ static s64 positioned(struct ntfs_device *dev, void *buf, s64 n, s64 pos, int wr
 
 static s64 checked_pread(struct ntfs_device *dev, void *buf, s64 n, s64 pos) {
     Drive *d = dev->d_private;
+    IndexReads *reads = d->index_reads;
+    if (reads && !d->failed && buf && pos > 0 &&
+        (n == 1024 || n == sizeof(reads->pages[0]))) {
+        for (unsigned i = 0; i < reads->used; ++i) {
+            if (reads->offsets[i] == pos && reads->lengths[i] == n) {
+                memcpy(buf, reads->pages[i], (size_t)n);
+                return n;
+            }
+        }
+    } else {
+        reads = NULL;
+    }
     s64 result = positioned(dev, buf, n, pos, 0);
+    if (reads && reads == &d->metadata && reads->used == 4) {
+        // Rotate in batches; do not leave the first four inodes pinned
+        // during a large attribute listing.
+        reads->used = 0;
+    }
+    if (reads && result == n && reads->used < 4) {
+        unsigned i = reads->used++;
+        reads->offsets[i] = pos;
+        reads->lengths[i] = n;
+        memcpy(reads->pages[i], buf, (size_t)n);
+    }
     // ntfs_device_mount re-reads the BPB. It must parse exactly the bytes
     // that passed geometry(), even if the underlying media changed.
     if (!pos && result >= (s64)sizeof(d->boot) && memcmp(buf, &d->boot, sizeof(d->boot))) {
@@ -410,7 +534,25 @@ static int unsupported_barrier(int e) {
 
 static int checked_sync(struct ntfs_device *dev) {
     Drive *d = dev->d_private;
+    if (drain_edge(d)) return -1;
+    if (d->staging) {
+        if (d->failed || !d->committing) return log_error(d);
+        int64_t total = rn_delete_log(d->journal,d->fd,LOG_COMMIT,0,NULL,0);
+        if (total < 0) return log_error(d);
+        d->stats.write_bytes += total;
+        d->records++;
+        d->staging = 0;
+    }
     int full = d->sync_level == RN_SYNC_FULL;
+    // The portable log is already stable on both devices. Before the
+    // next full barrier, write the final value of each home sector once.
+    // Never enter this path for a failed or partly staged transaction.
+    if (full && d->records && !d->failed && !d->staging) {
+        int64_t bytes=rn_delete_log(d->journal,d->fd,LOG_APPLY,0,NULL,0);
+        if (bytes<0) return log_error(d);
+        d->stats.write_bytes+=bytes;
+        if (bytes) NDevSetDirty(dev);
+    }
     if (d->sync_level == RN_SYNC_WRITEBACK) {
         // Keep NDevDirty so the next real sync still covers these writes.
         if (!NDevReadOnly(dev) && NDevDirty(dev)) d->unflushed = 1;
@@ -476,8 +618,22 @@ static int checked_sync(struct ntfs_device *dev) {
     else {
         NDevClearDirty(dev);
         d->unflushed = 0;
+        if (d->records && !d->failed) {
+            if (rn_delete_log(d->journal,d->fd,LOG_RETIRE,0,NULL,0)<0) return log_error(d);
+            d->records = 0;
+        }
     }
     return ret;
+}
+
+// Called only outside a staged transaction. Force the media cache out
+// before any changes that are not part of the recorded sector chain.
+static int checkpoint(Drive *d) {
+    int level=d->sync_level;
+    d->sync_level=RN_SYNC_FULL;
+    int result=checked_sync(d->vol->dev);
+    d->sync_level=level;
+    return result;
 }
 
 static int valid_metadata(Drive *d) {
@@ -625,7 +781,7 @@ static int check_journal(ntfs_volume *v, int expect_dirty) {
     return finish(ni, cached ? -3 : (clean ? 0 : -2));
 }
 
-static int mount_drive(int fd, int ro, int remove_hiber, int recovery_copy,
+static int mount_drive(int fd, int ro, int remove_hiber, int recovery_copy, void *journal,
                        Drive **out, uint64_t *root, uint64_t *serial, int *hibernated) {
     *out = NULL;
     *hibernated = 0;
@@ -644,6 +800,12 @@ static int mount_drive(int fd, int ro, int remove_hiber, int recovery_copy,
     d->fd = fd;
     int e = geometry(d);
     if (e) { free(d); return e; }
+    if (journal) {
+        d->journal=journal;
+        int64_t active=rn_delete_log(journal,fd,ro ? LOG_RECOVER : LOG_OPEN,d->limit,NULL,d->block);
+        if (active < 0) { free(d); return ro ? EIO : -2; }
+        d->replay=active!=0;
+    }
     *serial = le64_to_cpu(d->boot.volume_serial_number);
     d->ops = ntfs_device_unix_io_ops;
     d->ops.open = borrow_open;
@@ -657,6 +819,7 @@ static int mount_drive(int fd, int ro, int remove_hiber, int recovery_copy,
     if (e) { free(d); return e == EINVAL ? -1 : e; }
     ntfs_volume *v = d->vol;
     d->initial_flags = v->flags;
+    if (d->replay && !(v->flags & VOLUME_IS_DIRTY)) e=EIO;
     // Refuse writes for unknown flag bits: their meaning, and whether our
     // changes keep them valid, is unknown. Preserved bits are rewritten as is.
     if (!ro && (v->flags & ~(VOLUME_FLAGS_MASK | PRESERVED_FLAGS))) e = EOPNOTSUPP;
@@ -671,6 +834,22 @@ static int mount_drive(int fd, int ro, int remove_hiber, int recovery_copy,
             enum Protection access;
             e = inspect_inode(ni, &access);
             if (!e && (!directory(ni) || !(*root >> 48) || access != ORDINARY)) e = EIO;
+            // Report this before the generic dirty-volume check. The helper
+            // must not fall back to a native mount past a portable log.
+            if (!e && !ro && journal && (v->flags & VOLUME_IS_DIRTY)) {
+                static const char name[] = "LocalNFS.Delete.v23";
+                ntfschar stream[sizeof(name)-1];
+                for (size_t i=0; i<sizeof(name)-1; ++i)
+                    stream[i]=cpu_to_le16(name[i]);
+                ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni,NULL);
+                if (!ctx) e=EIO;
+                else {
+                    if (!ntfs_attr_lookup(AT_DATA,stream,sizeof(name)-1,
+                                         IGNORE_CASE,0,NULL,0,ctx)) e=-5;
+                    else if (errno!=ENOENT) e=EIO;
+                    ntfs_attr_put_search_ctx(ctx);
+                }
+            }
             e = finish(ni, e);
         }
     }
@@ -702,14 +881,14 @@ static int mount_drive(int fd, int ro, int remove_hiber, int recovery_copy,
     return 0;
 }
 
-int rn_mount(int fd, int ro, int remove_hiber, Drive **out, uint64_t *root,
+int rn_mount(int fd, int ro, int remove_hiber, void *journal, Drive **out, uint64_t *root,
              uint64_t *serial, int *hibernated) {
-    return mount_drive(fd, ro, remove_hiber, 0, out, root, serial, hibernated);
+    return mount_drive(fd, ro, remove_hiber, 0, journal, out, root, serial, hibernated);
 }
 
 int rn_mount_recovery_copy(int fd, Drive **out, uint64_t *root, uint64_t *serial,
                            int *hibernated) {
-    return mount_drive(fd, 0, 0, 1, out, root, serial, hibernated);
+    return mount_drive(fd, 0, 0, 1, NULL, out, root, serial, hibernated);
 }
 
 static int dirty_inode(ntfs_inode *ni) {
@@ -732,10 +911,14 @@ int rn_sync(Drive *d, uint64_t id, int single, int level) {
     if (level == RN_SYNC_FULL && d->unflushed && !NVolReadOnly(d->vol))
         NDevSetDirty(d->vol->dev);
     d->sync_level = level;
+    d->committing=1;
     int e = sync_drive(d, id, single);
+    d->committing=0;
     d->sync_level = RN_SYNC_FULL;
     return e;
 }
+
+int rn_is_dirty(Drive *d) { return !!(d->initial_flags & VOLUME_IS_DIRTY); }
 
 int rn_unflushed(Drive *d) {
     return d->unflushed && !d->failed && !NVolReadOnly(d->vol);
@@ -765,8 +948,10 @@ static int sync_drive(Drive *d, uint64_t id, int single) {
         if (ni && dirty_inode(ni) &&
             ntfs_inode_sync(ni) && !e) e = failure();
     }
+    // Do not publish a transaction whose native inode sync failed.
+    if (e && d->staging) d->failed = 1;
     if (ntfs_device_sync(v->dev) && !e) e = failure();
-    if (e) d->failed = 1;
+    if (e || d->staging) d->failed = 1;
     return d->failed ? EIO : 0;
 }
 
@@ -774,6 +959,8 @@ static int sync_drive(Drive *d, uint64_t id, int single) {
 // flush metadata. Re-read through the same exclusively locked descriptor.
 // Never clear an inherited flag or one that changed outside our ownership.
 int rn_unmount(Drive *d, int clean) {
+    // A failed or unwound transaction must never be committed by Drop.
+    if (d->staging) d->failed=1;
     int e = rn_sync(d, 0, 0, RN_SYNC_FULL);
     if (ntfs_umount(d->vol, FALSE) && !e) e = failure();
     if (!e && (d->failed || (d->owns_dirty && !clean))) e = EIO;
@@ -975,7 +1162,7 @@ static int windows_link(ntfs_inode *ni, uint16_t *target, uint32_t cap, uint32_t
     return e;
 }
 
-int rn_stat(Drive *d, uint64_t id, Info *info, int listing) {
+int rn_stat(Drive *d, uint64_t id, Info *info, int listing, int removing) {
     ntfs_inode *ni;
     enum Protection access;
     int e = acquire_checked(d, id, 0, &ni, &access);
@@ -1003,6 +1190,9 @@ int rn_stat(Drive *d, uint64_t id, Info *info, int listing) {
         return finish(ni, 0);
     }
     if (directory(ni)) {
+        // Finder commonly tries rmdir on a nonempty package first. Answer
+        // from the same validated inode; never recursively remove children.
+        if (removing && ntfs_check_empty_dir(ni)) return finish(ni, failure());
         ntfs_attr *idx = ntfs_attr_open(ni, AT_INDEX_ALLOCATION, NTFS_INDEX_I30, 4);
         if (!idx && errno == ENOENT)
             idx = ntfs_attr_open(ni, AT_INDEX_ROOT, NTFS_INDEX_I30, 4);
@@ -1149,7 +1339,8 @@ int rn_setattr(Drive *d, uint64_t id, int64_t size, int mode,
 }
 
 int rn_create(Drive *d, uint64_t parent, const Name *name, int dir, int mode,
-              const uint16_t *target, int length, uint64_t *out) {
+              const uint16_t *target, int length, int64_t birthtime, uint64_t *out) {
+    if (birthtime < -1) return EINVAL;
     if (!valid_name(name) || mode < 0 || mode > 0777 || length < 0 ||
         (length && (!target || dir))) return EINVAL;
     if (length > MAX_TARGET_UNITS) return ENAMETOOLONG;
@@ -1159,9 +1350,13 @@ int rn_create(Drive *d, uint64_t parent, const Name *name, int dir, int mode,
     int e = acquire(d, parent, 1, &p);
     if (e) return e;
     if ((e = prepare_write(d))) return finish(p, e);
+    IndexReads reads;
+    reads.used = 0;
+    d->index_reads = &reads;
     ntfs_inode *ni = length
         ? ntfs_create_symlink(p, 0, name->units, name->len, target, length)
         : ntfs_create(p, 0, name->units, name->len, dir ? S_IFDIR : S_IFREG);
+    d->index_reads = NULL;
     if (!ni) return finish(p, failure());
     *out = reference(ni);
     if (!length && (e = store_mode(ni, mode))) {
@@ -1169,6 +1364,7 @@ int rn_create(Drive *d, uint64_t parent, const Name *name, int dir, int mode,
         if (ntfs_delete(d->vol, NULL, ni, p, name->units, name->len)) d->failed = 1;
         return d->failed ? EIO : e;
     }
+    if (birthtime >= 0) ni->creation_time = cpu_to_sle64(birthtime);
     ntfs_inode_update_times(ni, NTFS_UPDATE_CTIME);
     ntfs_inode_update_times(p, NTFS_UPDATE_MCTIME);
     // Flush parent first so the child's filename sync sees its new entry.
@@ -1298,7 +1494,42 @@ int rn_remove_intent(Drive *d, uint64_t root, Name *name) {
     return finish(ni, e);
 }
 
-int rn_unlink(Drive *d, uint64_t id, uint64_t parent, const Name *name) {
+// Supply physical ranges from the mounted volume, never from log contents.
+// The checkpoint writes the directory before it can release its children.
+static int mark_bitmap(Drive *d, ntfs_attr *na) {
+    if (!na || !NAttrNonResident(na) || ntfs_attr_map_whole_runlist(na) || !na->rl)
+        return EIO;
+    uint64_t cluster=d->vol->cluster_size;
+    for (const runlist_element *r=na->rl; r->length; ++r) {
+        if (r->lcn<=0 || r->length<0 || r->lcn>d->vol->nr_clusters-r->length ||
+                rn_delete_log(d->journal,d->fd,LOG_BITMAP,
+                              r->lcn*cluster,NULL,r->length*cluster)<0) return EIO;
+    }
+    return 0;
+}
+
+static int mark_released_record(Drive *d, uint64_t record) {
+    ntfs_volume *v=d->vol;
+    uint64_t size=v->mft_record_size, cluster=v->cluster_size;
+    if (!size || size%d->block || record<FILE_first_user ||
+            record>((uint64_t)d->limit-size)/size) return EIO;
+    for (uint64_t pos=record*size, left=size; left;) {
+        LCN lcn=ntfs_attr_vcn_to_lcn(v->mft_na,pos/cluster);
+        if (lcn<=0 || lcn>=v->nr_clusters) return EIO;
+        uint64_t n=cluster-pos%cluster;
+        if (n>left) n=left;
+        if (rn_delete_log(d->journal,d->fd,LOG_FREE_FILE,
+                          lcn*cluster+pos%cluster,NULL,n)<0) return EIO;
+        pos+=n;
+        left-=n;
+    }
+    return 0;
+}
+
+extern int localnfs_delete_direct(ntfs_volume *, ntfs_inode *, ntfs_inode *,
+                                   const ntfschar *, u8);
+
+int rn_unlink(Drive *d, uint64_t id, uint64_t parent, const Name *name, int direct) {
     if (!valid_name(name)) return EINVAL;
     if (MREF(id) == FILE_root || MREF(id) == MREF(parent)) return EACCES;
     ntfs_inode *ni, *p;
@@ -1306,10 +1537,63 @@ int rn_unlink(Drive *d, uint64_t id, uint64_t parent, const Name *name) {
     if (e) return e;
     e = acquire(d, parent, 1, &p);
     if (e) return finish(ni, e);
-    if ((e = verify_link(ni, p, name))) return finish(ni, finish(p, e));
-    if ((e = prepare_write(d))) return finish(ni, finish(p, e));
+    // Direct removal already read the exact parent, child and index
+    // records in this operation. Recovery and rename enter without them.
+    IndexReads reads;
+    if (!d->index_reads) {
+        reads.used = 0;
+        d->index_reads = &reads;
+    }
+    if ((e = verify_link(ni, p, name)) || (e = prepare_write(d))) {
+        d->index_reads = NULL;
+        return finish(ni, finish(p, e));
+    }
+    // Only the ordered direct path enters with the private metadata
+    // window. Do not change intent/backup, rename, or recovery writes.
+    if (direct && d->journal && !d->staging) {
+        // Size and age both bound the recovery window. Do not add an
+        // extra media flush every 32 files on top of the 500 ms flusher.
+        // Even if the queue is saturated, the next delete must checkpoint
+        // an expired epoch before it changes the volume.
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        int rollover = !d->records || d->records >= 128 ||
+            now - d->epoch_started >= 500000000ULL ||
+            rn_delete_log(d->journal, d->fd, LOG_ROLLOVER, 0, NULL, 0) != 0;
+        if (rollover) {
+            if (rn_sync(d, 0, 0, RN_SYNC_FULL) || d->records) {
+                d->index_reads = NULL;
+                d->failed = 1;
+                return finish(ni, finish(p, EIO));
+            }
+            d->epoch_started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        }
+        if (mark_bitmap(d,d->vol->lcnbmp_na) || mark_bitmap(d,d->vol->mftbmp_na)) {
+            log_error(d);
+            d->index_reads=NULL;
+            return finish(ni,finish(p,EIO));
+        }
+        d->staging = 1;
+    }
+    if (direct && d->journal) {
+        e=ntfs_inode_attach_all_extents(ni) ? EIO : mark_released_record(d,ni->mft_no);
+        for (int i=0; !e && i<ni->nr_extents; ++i)
+            e=mark_released_record(d,ni->extent_nis[i]->mft_no);
+        if (e) {
+            log_error(d);
+            d->index_reads=NULL;
+            return finish(ni,finish(p,EIO));
+        }
+    }
+    Edge slot = { .pos = -1 };
+    if (direct && !d->failed && d->owns_dirty) d->unlink_edge = &slot;
     // Do not close either pointer after this call.
-    if (ntfs_delete(d->vol, NULL, ni, p, name->units, name->len)) {
+    int result = direct && d->journal
+        ? localnfs_delete_direct(d->vol, ni, p, name->units, name->len)
+        : ntfs_delete(d->vol, NULL, ni, p, name->units, name->len);
+    if (drain_edge(d)) result = -1;
+    d->unlink_edge = NULL;
+    d->index_reads = NULL; // post-unlink verification always reads afresh
+    if (result) {
         d->failed = 1; // the index may already have changed
         return EIO;
     }
@@ -1507,4 +1791,96 @@ int rn_set_stream(Drive *d, uint64_t id, Name *name, const uint8_t *data,
         ntfs_inode_update_times(ni, NTFS_UPDATE_CTIME);
     }
     return finish(ni, e);
+}
+
+// Portable deletion journal. Only allocate a fresh root stream after the
+// normal write preflight. The caller never supplies an LCN or a runlist.
+// A stream from a previous mount may be read for recovery but never rented
+// for writing, replaced, resized, or removed on that mount.
+#define PN_BYTES (16U << 20)
+#define PN_PAGE 4096U
+static int portable_map(Drive *d, ntfs_attr *na, uint64_t *map, int verify) {
+    const uint64_t cluster = d->vol->cluster_size;
+    if (!NAttrNonResident(na) || na->data_flags || cluster < PN_PAGE ||
+            cluster % PN_PAGE || na->initialized_size != PN_BYTES ||
+            na->data_size != PN_BYTES || na->allocated_size != PN_BYTES ||
+            ntfs_attr_map_whole_runlist(na)) return EIO;
+    for (uint64_t pos=0; pos<PN_BYTES; pos+=PN_PAGE) {
+        LCN lcn = ntfs_attr_vcn_to_lcn(na, pos / cluster);
+        if (lcn <= 0 || lcn >= d->vol->nr_clusters ||
+                (uint64_t)lcn >= (uint64_t)d->limit / cluster) return EIO;
+        uint64_t offset = (uint64_t)lcn * cluster + pos % cluster;
+        if (verify && map[pos / PN_PAGE] != offset) return EIO;
+        map[pos / PN_PAGE] = offset;
+    }
+    return 0;
+}
+
+int rn_portable_stream(Drive *d, uint64_t root, Name *name, uint64_t *map,
+                       const uint8_t *initial) {
+    if (!d->journal || MREF(root)!=FILE_root || !valid_name(name) ||
+            !map || d->failed || d->staging || d->records ||
+            NVolReadOnly(d->vol) || d->recovery_copy) return EINVAL;
+    ntfs_inode *ni;
+    int e=acquire(d,root,1,&ni);
+    if (e) return e;
+    ntfs_attr *na=ntfs_attr_open(ni,AT_DATA,name->units,name->len);
+    if (initial) {
+        if (na) {
+            ntfs_attr_close(na);
+            return finish(ni,EEXIST);
+        }
+        if (errno!=ENOENT) return finish(ni,failure());
+        // Respect case-insensitive Windows aliases as well. Refuse on
+        // lookup errors even if the exact spelling was absent.
+        ntfs_attr_search_ctx *ctx = ntfs_attr_get_search_ctx(ni,NULL);
+        if (!ctx) return finish(ni,failure());
+        int found = !ntfs_attr_lookup(AT_DATA,name->units,name->len,
+                                      IGNORE_CASE,0,NULL,0,ctx);
+        int lookup_errno=errno;
+        ntfs_attr_put_search_ctx(ctx);
+        if (found || lookup_errno!=ENOENT) return finish(ni,found ? EEXIST : EIO);
+        if (d->vol->cluster_size < PN_PAGE || (ni->flags & FILE_ATTR_COMPRESSED))
+            return finish(ni,EOPNOTSUPP);
+        if (d->vol->free_clusters < (int64_t)(PN_BYTES/d->vol->cluster_size)+128)
+            return finish(ni,ENOSPC);
+        if ((e=prepare_write(d))) return finish(ni,e);
+        if (ntfs_attr_add(ni,AT_DATA,name->units,name->len,initial,PN_BYTES))
+            return finish(ni,failure());
+        na=ntfs_attr_open(ni,AT_DATA,name->units,name->len);
+    }
+    if (!na) return finish(ni,EIO);
+    if (na->name_len != name->len ||
+            memcmp(na->name,name->units,name->len*sizeof(ntfschar))) e=EIO;
+    else e=portable_map(d,na,map,!initial);
+    ntfs_attr_close(na);
+    if (!e && !initial && (!d->owns_dirty ||
+            ntfs_attr_remove(ni,AT_DATA,name->units,name->len))) e=EIO;
+    e=finish(ni,e);
+    if (!e) e=rn_sync(d,0,0,RN_SYNC_FULL);
+    if (!e && !initial) {
+        // Confirm absence through a fresh native lookup before the
+        // normal shutdown path is allowed to clear the dirty flag.
+        e=acquire(d,root,1,&ni);
+        if (e) return e;
+        na=ntfs_attr_open(ni,AT_DATA,name->units,name->len);
+        e=na || errno!=ENOENT ? EIO : 0;
+        if (na) ntfs_attr_close(na);
+        e=finish(ni,e);
+    }
+    return e;
+}
+
+// A successful write to the ordinary Darwin block descriptor only reaches
+// the controller. Never hand off NTFS home writes on an unsupported barrier.
+int rn_portable_barrier(int fd) {
+    struct stat st;
+    if (fstat(fd,&st)) return failure();
+    if (!fcntl(fd,F_FULLFSYNC,0)) return 0;
+    if (!unsupported_barrier(errno) || S_ISREG(st.st_mode)) return failure();
+    if (fsync(fd)) return failure();
+    dk_synchronize_t sync={0};
+    if (!ioctl(fd,DKIOCSYNCHRONIZE,&sync)) return 0;
+    if (!unsupported_barrier(errno)) return failure();
+    return ioctl(fd,DKIOCSYNCHRONIZECACHE) ? failure() : 0;
 }

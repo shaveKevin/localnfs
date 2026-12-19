@@ -2,6 +2,8 @@
 //! The broker alone owns the mount helper, paths and final receipt. The
 //! parser gets a pre-opened file, pre-bound listener and a private control
 //! socket. No command, path, mount option or pid is accepted from the parser.
+mod journal;
+pub(super) use journal::open as open_journal;
 mod launch;
 mod restrict;
 pub(super) use restrict::{confine_copy, confine_offline, confine_session};
@@ -51,6 +53,7 @@ const ERRORS: &[&str] = &[
     "READ_ONLY",
     "DISCONNECTED",
     "ISOLATION",
+    "DELETE_RECOVERY",
 ];
 
 type Service = std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<()>> + Send>>;
@@ -92,6 +95,7 @@ impl Worker {
         };
         let trace = unsafe { libc::geteuid() } != 0
             && std::env::var("RUST_LOG").is_ok_and(|s| s == "localnfs_perf=trace");
+        let journal = journal::open(o, &file)?;
         let args = [
             FLAG.into(),
             o.uid.to_string(),
@@ -104,6 +108,7 @@ impl Worker {
             kind.into(),
             source.into(),
             trace.to_string(),
+            journal.is_some().to_string(),
         ];
         parent.set_nonblocking(true)?;
         let monitor = if endpoint.is_some() {
@@ -144,11 +149,12 @@ impl Worker {
             &file,
             fd,
             diagnostics.as_ref().map(AsRawFd::as_raw_fd),
+            journal.as_ref(),
         )?;
         assign
             .send(pid)
             .map_err(|_| io::Error::other("cannot supervise worker"))?;
-        drop((child, file, endpoint, diagnostics));
+        drop((child, file, endpoint, diagnostics, journal));
         let mut worker = Self {
             channel,
             exit,
@@ -269,10 +275,12 @@ struct Config {
     kind: String,
     source: String,
     trace: bool,
+    journal: bool,
 }
 impl Config {
     fn parse(args: &[String]) -> Option<Self> {
-        let [_, uid, gid, ro, hiber, hide, cache, durability, kind, source, trace] = args else {
+        let [_, uid, gid, ro, hiber, hide, cache, durability, kind, source, trace, journal] = args
+        else {
             return None;
         };
         let options = MountOptions {
@@ -297,6 +305,7 @@ impl Config {
             kind: kind.clone(),
             source: source.clone(),
             trace: trace.parse().ok()?,
+            journal: journal.parse().ok()?,
         })
     }
 }
@@ -316,9 +325,16 @@ pub(super) fn entry(args: &[String]) -> ExitCode {
     // Never reconstruct them twice or interpret argv as fd numbers.
     let mut channel = unsafe { Channel::from_raw_fd(launch::CONTROL) };
     let file = unsafe { File::from_raw_fd(launch::SOURCE) };
+    let journal = config
+        .journal
+        .then(|| unsafe { File::from_raw_fd(launch::JOURNAL) });
     let result = (|| -> Result<()> {
         if config.trace {
             tracing_subscriber::fmt()
+                // The broker closes this diagnostic socket at 64 MiB.
+                // Reporting EPIPE back to the same closed stderr can panic
+                // the I/O thread. Never let trace output decide a request.
+                .log_internal_errors(false)
                 .with_writer(io::stderr)
                 .with_ansi(false)
                 .with_env_filter("localnfs_perf=trace")
@@ -333,7 +349,7 @@ pub(super) fn entry(args: &[String]) -> ExitCode {
             .build()?;
         runtime.block_on(async {
             let control = UnixStream::from_std(channel.try_clone()?)?;
-            operate(config, control, file).await
+            operate(config, control, file, journal).await
         })
     })();
     if let Err(e) = result {
@@ -345,11 +361,19 @@ pub(super) fn entry(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn operate(config: Config, mut control: UnixStream, file: File) -> Result<()> {
+async fn operate(
+    config: Config,
+    mut control: UnixStream,
+    file: File,
+    journal: Option<File>,
+) -> Result<()> {
     let options = config.options;
-    let ntfs = tokio::task::spawn_blocking(move || NtfsVfs::mount_file(file, options))
-        .await?
-        .map_err(|e| Failure::new(e.code(), e.to_string()))?;
+    let ntfs = tokio::task::spawn_blocking(move || match journal {
+        Some(log) => NtfsVfs::mount_with_portable_log(file, options, log),
+        None => NtfsVfs::mount_file(file, options),
+    })
+    .await?
+    .map_err(|e| Failure::new(e.code(), e.to_string()))?;
     if config.kind == "inspect" {
         let result = recovery::inspect(ntfs).await?;
         let bytes = serde_json::to_vec(&result).map_err(io::Error::other)?;
@@ -363,7 +387,7 @@ async fn operate(config: Config, mut control: UnixStream, file: File) -> Result<
     }
     let fs = Arc::new(
         ExportFs::new(
-            Arc::new(ntfs),
+            Arc::new(ntfs.with_metadata_cache(config.cache)),
             config.no_appledouble,
             options.read_only,
             config.cache,

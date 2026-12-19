@@ -5,7 +5,7 @@ pub const USAGE: &str = "localnfs [--device /dev/diskXsY | --image PATH | --mem]
   --media-id ID        require this IOMedia registry entry for --device
   --volname NAME       display name, default mount under /Volumes for named volumes
   --read-only          refuse writes at the VFS and NTFS layers
-  --no-appledouble     hide and reject ._* sidecars, retain named attributes
+  --no-appledouble     hide ._* files, allow verified ditto ZIP staging on NTFS
   --remove-hiberfile   explicitly discard Windows hibernation data (irreversible)
   --uid UID --gid GID  mount owner, defaults to the invoking user
   --rsize BYTES --wsize BYTES    4096..1048576, power of two (default 524288)
@@ -14,6 +14,8 @@ pub const USAGE: &str = "localnfs [--device /dev/diskXsY | --image PATH | --mem]
                        device, drive cache flushed within 0.5 s and at close;
                        full: flush the drive cache before every acknowledgment
   --recovery-report    print read-only NTFS intent report as JSON, no NFS mount
+  --recover-portable OUT  recover on-volume log into a NEW image only
+  --recover-deletes LOG OUT  export validated deletion log to a NEW image only
   --recover-copy OUT   resolve verified intents into a NEW private image only
   --import-appledouble RELPATH   move a verified companion to native streams
   --export-appledouble RELPATH   move native metadata to a verified companion
@@ -42,6 +44,7 @@ pub enum Source {
 #[derive(Debug)]
 pub enum Offline {
     Recover(PathBuf),
+    Deletes(Option<PathBuf>, PathBuf),
     Import(String),
     Export(String),
 }
@@ -146,24 +149,32 @@ impl Options {
                     );
                 }
                 "--recovery-dir" => o.recovery_dir = Some(value()?.into()),
-                "--recover-copy" | "--import-appledouble" | "--export-appledouble" => {
+                "--recover-portable"
+                | "--recover-deletes"
+                | "--recover-copy"
+                | "--import-appledouble"
+                | "--export-appledouble" => {
                     if o.offline.is_some() {
                         return Err(invalid("select only one offline operation"));
                     }
                     let path = value()?;
-                    if arg != "--recover-copy"
-                        && (path.len() > 4096
-                            || path.split('/').any(|n| {
-                                localnfs_vfs::validate_name(n).is_err()
-                                    || n.starts_with("._")
-                                    || n.contains([':', '\\'])
-                            }))
+                    if !matches!(
+                        arg,
+                        "--recover-copy" | "--recover-deletes" | "--recover-portable"
+                    ) && (path.len() > 4096
+                        || path.split('/').any(|n| {
+                            localnfs_vfs::validate_name(n).is_err()
+                                || n.starts_with("._")
+                                || n.contains([':', '\\'])
+                        }))
                     {
                         return Err(invalid(
                             "use a relative path to an ordinary owner inside the image",
                         ));
                     }
                     o.offline = Some(match arg {
+                        "--recover-deletes" => Offline::Deletes(Some(path.into()), value()?.into()),
+                        "--recover-portable" => Offline::Deletes(None, path.into()),
                         "--recover-copy" => Offline::Recover(path.into()),
                         "--import-appledouble" => Offline::Import(path),
                         _ => Offline::Export(path),
@@ -231,6 +242,8 @@ impl Options {
                         k.as_str(),
                         "--image"
                             | "--json"
+                            | "--recover-portable"
+                            | "--recover-deletes"
                             | "--recover-copy"
                             | "--import-appledouble"
                             | "--export-appledouble"

@@ -16,6 +16,20 @@ struct Fault {
 
 thread_local! {
     static FAULT: RefCell<Fault> = RefCell::default();
+    static BASELINE: RefCell<Option<(std::path::PathBuf, std::path::PathBuf)>> =
+        const { RefCell::new(None) };
+}
+
+// Simulate a volatile cache loss only since the last successful barrier.
+// The device can checkpoint between sequential requests even when they
+// run in a single worker job (the log has its own age limit).
+pub(crate) fn checkpoint_completed() -> std::io::Result<()> {
+    BASELINE.with_borrow(|paths| {
+        if let Some((image, stable)) = paths {
+            fs::copy(image, stable)?;
+        }
+        Ok(())
+    })
 }
 
 async fn arm(fs: &NtfsVfs, fault: Fault) {
@@ -769,3 +783,6 @@ async fn exact_spelling_and_directory_recovery_use_the_observed_commit_point() {
         }
     }
 }
+
+#[path = "delete_crash.rs"]
+mod delete_crash;

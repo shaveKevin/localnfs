@@ -280,3 +280,146 @@ async fn dos_alias_blocks_creation_until_its_long_name_is_removed() {
     assert_eq!(scans(&fs).await, baseline + 1);
     fs.unmount().await.unwrap();
 }
+
+/// A failed removal must not publish its read window. After a successful
+/// removal both the postcondition and a new lookup must see the new index.
+#[tokio::test]
+async fn unlink_window_is_private_and_each_direct_delete_is_ordered() {
+    for sector in [512, 4096] {
+        let image = Image::with_sector(sector);
+        let fs = image
+            .mount()
+            .with_metadata_cache(std::time::Duration::from_millis(25));
+        let root = fs.root_id();
+        let dir = fs.create_dir(root, "keep", 0o755).await.unwrap();
+        let guard = fs.create_file(dir, "guard", 0o600).await.unwrap();
+        fs.write(guard, 0, b"unchanged").await.unwrap();
+        fs.call(move |v| {
+            assert_eq!(v.remove(root, "keep"), Err(VfsError::NotEmpty));
+            assert_eq!(v.remove(dir, "missing"), Err(VfsError::NotFound));
+            for _ in 0..2 {
+                let start = v.stats().read_bytes;
+                v.stat(dir)?;
+                assert!(v.stats().read_bytes > start);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        for i in 0..48 {
+            fs.create_file(dir, &spelling(i), 0o600).await.unwrap();
+        }
+        for i in 0..48 {
+            let id = fs.lookup(dir, &spelling(i)).await.unwrap();
+            fs.call(move |v| {
+                let start = v.stats();
+                let removed = v.remove(dir, &spelling(i))?;
+                let end = v.stats();
+                assert_eq!(
+                    removed,
+                    localnfs_vfs::RemoveScope::Single {
+                        id,
+                        name: spelling(i)
+                    }
+                );
+                assert!(end.read_bytes > start.read_bytes);
+                assert!(end.write_bytes > start.write_bytes);
+                assert!(end.barriers > start.barriers);
+                assert_eq!(v.exact(dir, &spelling(i)), Err(VfsError::NotFound));
+                assert!(v.stats().read_bytes > end.read_bytes);
+                Ok(())
+            })
+            .await
+            .unwrap();
+            let next = fs.create_file(dir, &spelling(i), 0o600).await.unwrap();
+            assert_ne!(id, next);
+            fs.remove(dir, &alias(i)).await.unwrap();
+        }
+        fs.unmount().await.unwrap();
+        let ro = image.ro();
+        assert_eq!(ro.read(guard, 0, 16).await.unwrap().0, b"unchanged");
+        assert_eq!(ro.readdir(dir, 0, 128).await.unwrap().0.len(), 1);
+        ro.unmount().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn portable_collision_never_overwrites() {
+    let img = Image::new();
+    let fs = img.mount();
+    fs.call(|v| {
+        let mut n = crate::ffi::Name::new("LocalNFS.Delete.v23")?;
+        let bytes = b"foreign";
+        assert_eq!(
+            unsafe {
+                crate::ffi::rn_create_intent(
+                    v.raw,
+                    v.root,
+                    &mut n,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                )
+            },
+            0
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+    fs.unmount().await.unwrap();
+    let before = std::fs::read(&img.path).unwrap();
+    let src = File::options()
+        .read(true)
+        .write(true)
+        .open(&img.path)
+        .unwrap();
+    use std::os::unix::fs::OpenOptionsExt;
+    let log = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(img.dir.join("log"))
+        .unwrap();
+    assert!(NtfsVfs::mount_with_portable_log(src, Default::default(), log).is_err());
+    assert!(before == std::fs::read(&img.path).unwrap());
+}
+
+#[tokio::test]
+async fn copy_stages_are_temporary_and_never_hide_other_files() {
+    let img = Image::new();
+    let fs = img.mount();
+    let root = fs.root_id();
+    let name = ".BC.T_aB019x";
+    let id = fs.create_file(root, name, 0o600).await.unwrap();
+    let user = fs
+        .create_file(root, ".BC.T_notes.txt", 0o600)
+        .await
+        .unwrap();
+    assert_eq!(fs.lookup(root, name).await.unwrap(), id);
+    let page = fs.readdir(root, 0, 512).await.unwrap().0;
+    assert!(page.iter().any(|e| e.id == user));
+    assert!(!page.iter().any(|e| e.id == id));
+    fs.call(|v| {
+        v.copy_stages.front_mut().unwrap().3 -= std::time::Duration::from_secs(1);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(fs
+        .readdir(root, 0, 512)
+        .await
+        .unwrap()
+        .0
+        .iter()
+        .any(|e| e.id == id));
+    fs.unmount().await.unwrap();
+    let fs = img.ro();
+    assert!(fs
+        .readdir(root, 0, 512)
+        .await
+        .unwrap()
+        .0
+        .iter()
+        .any(|e| e.id == id));
+}
